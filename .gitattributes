@@ -1,0 +1,18 @@
+# The build is authored on Windows and verified in Linux CI. Without this, Spotless and
+# Checkstyle disagree with the working tree about line endings and the gate fails for a
+# reason that has nothing to do with the code.
+* text=auto eol=lf
+
+# Binary and fixture files that must survive byte-for-byte. The idempotency key is a
+# SHA-256 over raw request bytes, so a normalised XML fixture would silently change its
+# digest and break duplicate-detection tests in a way that looks like a logic bug.
+*.xsd  -text
+*.xml  -text
+*.p12  binary
+*.jks  binary
+*.pem  -text
+*.der  binary
+
+# Maven wrapper scripts
+mvnw     text eol=lf
+mvnw.cmd text eol=crlf

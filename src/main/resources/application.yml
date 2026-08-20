@@ -1,0 +1,156 @@
+spring:
+  application:
+    name: iso20022-payment-processor
+  threads:
+    # Cheap blocking on the database and the broker. Not cheap XSD validation or RSA
+    # verification - those are CPU-bound, hence AdmissionControl.
+    virtual:
+      enabled: true
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payments}
+    username: ${DB_USERNAME:payments}
+    password: ${DB_PASSWORD:payments}
+    hikari:
+      pool-name: payments-pool
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      # Above the producer delivery timeout: the relay holds a transaction across a publish,
+      # so a slow broker must read as a publish failure, not a stream of false leak warnings.
+      leak-detection-threshold: 30000
+
+  jpa:
+    hibernate:
+      # Flyway owns the schema. Never 'update', in any profile.
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+  # Spring's own 415/405/406 become application/problem+json too, so a client never has to
+  # handle two error shapes depending on which layer rejected it.
+  mvc:
+    problemdetails:
+      enabled: true
+
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    template:
+      # Off by default, and without it the trace stops at the broker - the one boundary a trace
+      # most needs to cross.
+      observation-enabled: true
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Bytes as stored, so a consumer's payload is auditable against the outbox row.
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      # acks=all plus idempotence BOUNDS the duplicate rate; it does not change the contract,
+      # which is at-least-once because the outbox says so (ADR 0001).
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        # Strictly below the relay's transaction timeout, asserted at startup by RelayProperties:
+        # a slow broker must fail the batch rather than hold connections until the pool starves.
+        delivery.timeout.ms: 8000
+        request.timeout.ms: 4000
+        linger.ms: 5
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # No baseline-on-migrate: an unmanaged schema must fail loudly, not be adopted silently.
+    validate-on-migrate: true
+
+server:
+  shutdown: graceful
+
+logging:
+  structured:
+    # One JSON object per line, ECS field names, natively in Boot 3.4+ - so no
+    # logstash-logback-encoder and no hand-written appender. MDC entries including correlation_id
+    # are promoted to top-level fields, which makes tracing one request a single log search.
+    format:
+      console: ${LOG_FORMAT:ecs}
+  level:
+    dev.payments.iso20022: ${LOG_LEVEL:INFO}
+
+management:
+  prometheus:
+    metrics:
+      export:
+        # Explicit, not defaulted: Boot resolves this through
+        # management.defaults.metrics.export.enabled, and when that is false the scrape endpoint is
+        # never registered - /actuator/prometheus 404s in a way that reads like a routing problem.
+        enabled: true
+  tracing:
+    sampling:
+      # Everything. Under partial sampling the one trace an operator goes looking for is reliably
+      # the one that was dropped. Lower before real volume.
+      probability: ${TRACING_SAMPLE_PROBABILITY:1.0}
+  otlp:
+    tracing:
+      # HTTP (4318), Boot's default. Compose publishes 4317 and 4318 so either transport works.
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  info:
+    env:
+      enabled: true
+  endpoint:
+    info:
+      access: read_only
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+
+iso20022:
+  signature:
+    # NO default: an empty trust set rejects every message with certificate-untrusted, which points
+    # an operator at the client instead of at the configuration. Startup fails instead. ADR 0004.
+    trust-anchors-pem: ${TRUST_ANCHORS_PEM:}
+
+  relay:
+    topic: ${RELAY_TOPIC:payments.pacs008.v1}
+    # Small: the claim transaction is held across a network publish, so a large batch pins a
+    # database connection for longer. ADR 0001 accepts this cost only while it is bounded.
+    batch-size: ${RELAY_BATCH_SIZE:100}
+    poll-interval: ${RELAY_POLL_INTERVAL:PT0.2S}
+    transaction-timeout: PT15S
+    # Strictly below transaction-timeout. RelayProperties refuses to start otherwise.
+    publish-timeout: PT8S
+    # Then dead-lettered: retrying a message that can never succeed competes with healthy traffic.
+    max-attempts: ${RELAY_MAX_ATTEMPTS:5}
+    backoff-base: PT1S
+    backoff-cap: PT60S
+
+  sweeper:
+    # Independent of the relay claim on purpose - ARCHITECTURE.md 4.2b.
+    enabled: ${SWEEPER_ENABLED:true}
+    poll-interval: ${SWEEPER_POLL_INTERVAL:PT1S}
+    batch-size: ${SWEEPER_BATCH_SIZE:200}
+
+  pacs008:
+    # This service as the debtor's agent. ADR 0007: why these are configuration rather than
+    # literals, and why the BIC has no default.
+    instructing-agent-bic: ${PACS008_INSTRUCTING_AGENT_BIC:}
+    settlement-method: ${PACS008_SETTLEMENT_METHOD:CLRG}
+    default-charge-bearer: ${PACS008_DEFAULT_CHARGE_BEARER:SLEV}
+
+  ingest:
+    # Enforced before the parse, never after: a DOM costs 5-10x the source in heap, so this is
+    # what makes memory calculable under concurrency.
+    max-payload-size: 1MB
+    # See AdmissionControl. Without it the p99 target is meaningless under overload and peak heap
+    # is a function of arrival rate.
+    max-concurrent-ingests: ${INGEST_MAX_CONCURRENT:256}
+    admission-timeout: ${INGEST_ADMISSION_TIMEOUT:PT0.05S}

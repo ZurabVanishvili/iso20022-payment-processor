@@ -1,0 +1,879 @@
+# PROGRESS
+
+Append-only. Newest entries at the bottom.
+
+## 2026-08-19 — planning
+
+**Command:** `/plan-goal goals/01-iso20022-payment-processor.md`
+**Gate result:** n/a — no code written, no build to run.
+
+**Files created**
+
+- `docs/ARCHITECTURE.md`
+- `docs/adr/0001-transactional-outbox-for-publish-atomicity.md`
+- `docs/adr/0002-msgid-and-payload-digest-as-idempotency-key.md`
+- `docs/adr/0003-kafka-over-activemq-artemis.md`
+- `docs/adr/0004-pkix-trust-anchors-from-a-mounted-pem-truststore.md`
+- `docs/adr/0005-single-hardened-parse-for-validate-verify-bind.md`
+- `docs/adr/0006-signature-carried-in-supplementarydata-not-the-bah.md`
+- `TASKS.md` (T001–T017)
+- `PROGRESS.md`
+- `.git-commit-msg.txt`
+
+**Facts verified against primary sources — do not re-derive**
+
+- `pain.001.001.09` structure, read directly from the XSD:
+  `Document → CstmrCdtTrfInitn (CustomerCreditTransferInitiationV09) → GrpHdr (GroupHeader85) +
+  PmtInf (PaymentInstruction30, 1..n) + SplmtryData (0..n)`.
+- `GroupHeader85` = `MsgId (Max35Text, 1..35 chars)`, `CreDtTm`, `Authstn?`, `NbOfTxs
+  (Max15NumericText)`, `CtrlSum? (DecimalNumber)`, `InitgPty`, `FwdgAgt?`.
+- `PaymentInstruction30` = `PmtInfId (Max35Text)`, `PmtMtd`, `BtchBookg?`, `NbOfTxs?`, `CtrlSum?`,
+  `PmtTpInf?`, `ReqdExctnDt`, `PoolgAdjstmntDt?`, `Dbtr`, `DbtrAcct`, `DbtrAgt`, `DbtrAgtAcct?`,
+  `InstrForDbtrAgt?`, `UltmtDbtr?`, `ChrgBr?`, `ChrgsAcct?`, `ChrgsAcctAgt?`,
+  `CdtTrfTxInf (1..n)`.
+- **`SupplementaryDataEnvelope1` is `<xs:any namespace="##any" processContents="lax"/>`** — this is
+  the fact that makes an enveloped `ds:Signature` inside `SplmtryData/Envlp` valid against the
+  unmodified official schema. Everything in ADR 0006 rests on it.
+- JDK 21 `javax.xml.crypto.dsig` enables secure validation by default
+  (`org.jcp.xml.dsig.secureValidation`), governed by the `jdk.xml.dsig.secureValidationPolicy`
+  security property. A system property, if set, supersedes the `DOMValidateContext` property.
+- Kafka 4.0.0 (2025-03-18) removed ZooKeeper entirely; KRaft is the only mode. One broker
+  container, no ZooKeeper container.
+- Testcontainers: `org.testcontainers.containers.KafkaContainer` is **deprecated**. Use
+  `org.testcontainers.kafka.KafkaContainer` for `apache/kafka` images or
+  `org.testcontainers.kafka.ConfluentKafkaContainer` for `confluentinc/cp-kafka`. Bootstrap-server
+  strings from the new classes have **no protocol prefix**; the old ones did.
+- JAXB codegen for Spring Boot 3 / Jakarta: `org.jvnet.jaxb:jaxb-maven-plugin` (4.x). Binding files
+  must use the `https://jakarta.ee/xml/ns/jaxb` namespace, not `http://java.sun.com`.
+
+**Decisions taken with the human this session** (both recorded as ADRs)
+
+- Signature lives at `Document/CstmrCdtTrfInitn/SplmtryData/Envlp/ds:Signature`, `URI=""`. Request
+  body stays a bare `pain.001` document. BAH `AppHdr/Sgntr` rejected — ADR 0006.
+- Emission grain: one `pacs.008` per `PmtInf` block. Outbox unique key `(msg_id, pmt_inf_id)`,
+  Kafka record key `msg_id`.
+
+**Open blocker carried into T003**
+
+`https://www.iso20022.org/terms-use` **could not be fetched from this environment** — repeated
+`ECONNRESET`, both via WebFetch and curl. Search results quote the site as saying ISO 20022 material
+"is intended to be used and reproduced freely by all interested users under the ISO 20022
+Intellectual Property Right Policy", but that wording has **not** been read at source. T003 must
+read it, record it verbatim with a retrieval date in `src/main/resources/xsd/NOTICE.md`, and fall
+back to a pinned-digest fetch script if redistribution turns out to be restricted. Do not commit the
+schemas before this is done.
+
+**Traps for the next session**
+
+- The `pain.001.001.09.xsd` currently referenced in ADR 0006 is a third-party published copy
+  (`raw.githubusercontent.com/fortesp/xsd2xml`) used only to inspect the content model. T003 must
+  replace it with the copy from the ISO 20022 archive and record both digests.
+- `Schema` is thread-safe and must be built once at startup; `Validator` is not and must be
+  per-request. Getting this backwards costs two orders of magnitude of throughput and will only show
+  up in T013.
+- Generated JAXB sources must be excluded from JaCoCo, Checkstyle and SpotBugs in T003, or T003's
+  own gate fails for a coverage reason that looks like a test problem and is not.
+- T016 cannot be an in-JVM `@SpringBootTest` — the application has to run in a container that the
+  test can `docker kill`. Budget for a compose-based harness driven from the test JVM.
+- **Do not compute terminal instruction status as "no non-`SENT` outbox rows remain".** This was in
+  the first draft of the architecture and is wrong twice over: dead-lettering *deletes* the outbox
+  row, so a partially dead-lettered instruction satisfies the predicate and is mis-reported as
+  `PUBLISHED`; and two relay instances holding one row each for the same `msg_id` never see each
+  other's uncommitted `SENT` under `READ COMMITTED`, so the instruction sticks at `ACCEPTED`
+  forever. The design counts `SENT` outbox rows plus dead-letter rows against `nb_of_pmt_inf`, in a
+  sweeper that runs in its own transaction independent of the claim — ARCHITECTURE.md §4.2b, T012.
+
+**Next concrete action**
+
+Run `/slice T001`.
+
+## 2026-08-19 — T001 build scaffold and quality gate
+
+**Status:** `[x]` DONE. Gate: `./mvnw -B clean verify` → **BUILD SUCCESS**, 3 tests passed,
+0 Checkstyle violations, SpotBugs clean, total 44 s.
+
+**Files created**
+
+`pom.xml` · `.gitattributes` · `config/checkstyle/checkstyle.xml` ·
+`config/checkstyle/suppressions.xml` · `config/spotbugs/exclude.xml` ·
+`src/main/java/dev/payments/iso20022/PaymentProcessorApplication.java` ·
+`src/main/resources/application.yml` ·
+`src/test/java/dev/payments/iso20022/ApplicationBootstrapTest.java` ·
+`docs/ci/github-actions-verify.yml` · `mvnw`, `mvnw.cmd`, `.mvn/` (generated)
+
+**Pinned versions — resolved from Maven Central, not recalled**
+
+Spring Boot 3.5.16 (latest 3.x; 4.1.0 exists but the brief mandates 3.x). Boot 3.5.16 manages:
+Testcontainers **1.21.4** (so `org.testcontainers.kafka.KafkaContainer` /
+`ConfluentKafkaContainer` are available as ADR 0003 assumes), Flyway 11.7.2,
+postgresql 42.7.11, kafka-clients 3.9.2, micrometer 1.15.12, micrometer-tracing 1.5.12,
+opentelemetry 1.49.0, jakarta.xml.bind 4.0.5, junit-jupiter 5.12.2, assertj 3.27.7.
+Plugins pinned in properties: spotless 3.10.0 + palantir-java-format 2.97.0,
+checkstyle-plugin 3.6.0 + checkstyle 14.0.0, spotbugs-maven-plugin 4.10.3.0, jacoco 0.8.15.
+springdoc for Boot 3.x is the **2.x** line (2.9.0) — 3.x is for Boot 4. Do not take the
+bare "latest" from Central for springdoc.
+
+**Three gate failures and their root causes — all cost time, all now permanent**
+
+1. Spotless failed on every file: working tree is CRLF, Spotless targeted LF. Fixed at the
+   cause with `.gitattributes` (`* text=auto eol=lf`) plus `<lineEndings>UNIX</lineEndings>`
+   in the Spotless config, so the gate result does not depend on which OS ran it.
+   `.gitattributes` marks `*.xsd`, `*.xml`, `*.pem` as `-text`: the idempotency key is a
+   SHA-256 over raw request bytes, so a normalised XML fixture would silently change its
+   digest and break duplicate detection in a way that looks like a logic bug.
+2. Checkstyle refused to start: `LineLength` has been a **Checker**-level module since
+   Checkstyle 8.24 and is rejected under `TreeWalker`.
+3. `HideUtilityClassConstructor` fired on `PaymentProcessorApplication`. It is not a utility
+   class — `@SpringBootApplication` is also `@Configuration`, so Spring instantiates it and it
+   must keep an accessible constructor. Suppressed for that one file in
+   `config/checkstyle/suppressions.xml`, with the reason inline. The rule stays on everywhere else.
+
+**Deviations from the plan, both recorded in TASKS.md**
+
+- The JaCoCo threshold-enforcement proof moved T001 → T003. With only the excluded entry point
+  present, `target/site/jacoco/jacoco.csv` is header-only: the bundle is empty, so a coverage
+  rule cannot fail and the proof would be vacuous. Verified this is the actual state, not assumed.
+- The CI workflow could not be written: `.claude/settings.json` denies `Edit(./.github/workflows/**)`.
+  Delivered at `docs/ci/github-actions-verify.yml` for the human to install. **This AC is not met**
+  and must not be reported as met until the file is in place and observed green.
+
+**Traps for the next session**
+
+- `spotless:check` runs at `verify`, so a formatting slip fails the gate *after* the tests pass.
+  Run `./mvnw -B spotless:apply` before the gate rather than debugging a red build.
+- SpotBugs logs `Skipping ... spotbugs report goal`; that is the *report*, not the analysis.
+  `target/spotbugsXml.xml` confirms it analysed `target/classes`.
+
+## 2026-08-19 — T002 compose stack and Flyway-owned schema
+
+**Status:** `[x]` DONE. Gate: `./mvnw -B clean verify` → BUILD SUCCESS, 9 tests.
+Cold start: **27 s** against a 30 s budget (`scripts/cold-start.sh`, images pre-pulled).
+
+**Files:** `docker-compose.yml` · `Dockerfile` · `.env.example` · `.gitignore` ·
+`scripts/cold-start.sh` · `src/main/resources/db/migration/V1__baseline.sql` ·
+`src/main/resources/application.yml` · `src/test/.../support/PostgresIntegrationTest.java` ·
+`src/test/.../SchemaBaselineTest.java` · pom (JPA, Flyway, postgresql, Testcontainers)
+
+**The cold-start number was wrong the first time, and the fix matters**
+
+The first script timed only the application's own boot and reported 24 s. The honest
+measurement — the whole wall clock from `docker compose up`, which is what the brief asks for —
+was **63 s**. Timing the easy part and reporting it as the target would have been the exact
+kind of dishonesty this repo is meant to demonstrate the absence of. `scripts/cold-start.sh`
+now runs `down`, pre-pulls images (a missing image once turned the measurement into 43 s, 36 s
+of which was Docker fetching kafka-native), then times `up` → healthy.
+
+Getting from 63 s to 27 s took three changes:
+
+1. **`apache/kafka:4.0.0` → `apache/kafka-native:4.0.0`.** GraalVM native build of the same
+   broker. JVM warm-up was the largest single contributor.
+2. **The app no longer waits for Kafka** (`condition: service_started`, not `service_healthy`).
+   This is a *design correction*, not a speed hack: the transactional outbox exists so that
+   broker availability is not an ingest requirement (ADR 0001). Blocking startup on a healthy
+   broker contradicts the property the architecture is built to provide, and would have been
+   caught the first time anyone tested a broker outage.
+3. **Class Data Sharing in the Dockerfile.** A training run (`-Djarmode=tools ... extract`,
+   then `-XX:ArchiveClassesAtExit` with `-Dspring.context.exit=onRefresh`) cut application boot
+   from **21.99 s to 5.70 s**. The training run excludes DataSource/JPA/Flyway autoconfiguration
+   because there is no database at image-build time. Runtime uses `-Xshare:auto`, not
+   `-Xshare:on`: a JVM or classpath change should make start-up slower, not impossible.
+
+**Schema decision:** `V1__baseline.sql` creates `payment_instruction` and
+`payment_instruction_status_history` in full. T007's planned `V2__instruction_idempotency.sql`
+was dropped — splitting one table across two migrations with no deployed version in between is
+churn dressed as additivity. TASKS.md updated to match.
+
+`payment_instruction_status_history` deliberately has **no** unique constraint on
+`(msg_id, to_status)`: append idempotency is behavioural (a row is written only when the guarded
+status UPDATE reports one affected row). A constraint would turn a benign sweeper re-run into an
+error the caller must catch and ignore, which would also hide a real double-transition.
+
+## 2026-08-19 — T003 ISO 20022 schemas, JAXB codegen, hardened parser
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, 32 tests, **85.3 % line coverage**.
+Threshold enforcement proven: `-Djacoco.line.coverage=1.00` →
+`Rule violated for bundle: lines covered ratio is 0.85, but expected minimum is 1.00` → BUILD FAILURE.
+
+**Files:** `src/main/resources/xsd/{pain.001.001.09.xsd, pacs.008.001.09.xsd, NOTICE.md}` ·
+`ingest/{HardenedXmlParser, Iso20022Schemas, IngestProperties, MalformedXmlException,
+SchemaProvenanceInfoContributor}.java` · four test classes ·
+`src/test/resources/fixtures/pain001/valid-two-payment-info.xml` · pom (jaxb-maven-plugin,
+exclusions)
+
+**pacs.008.001.08 could not be obtained — shipping `.09`**
+
+`iso20022.org` is unreachable from this environment (five attempts, two clients, ECONNRESET or
+timeout every time — **stop retrying it**). No published mirror of `.08` was found; a copy of
+`.09` was. ADR 0007 records the decision and the consequence. Both schemas therefore come from
+third-party mirrors, which `NOTICE.md` states outright along with the unverified licence.
+**The NOTICE.md licence AC is NOT met** and must not be reported as met.
+
+**The landmine this slice defused**
+
+`pacs.008` requires elements `pain.001` does not carry: `GrpHdr/SttlmInf/SttlmMtd` (mandatory,
+enum INDA/INGA/COVE/CLRG) and, per transaction, `IntrBkSttlmAmt`, `ChrgBr`, `CdtrAgt`, `Cdtr` —
+the last two being `minOccurs="0"` in `pain.001`. A schema-valid `pain.001` can therefore be
+**unmappable**. Discovering this inside T008 would have turned a mapping slice into a design
+argument. ADR 0007 now fixes it: three configured values, and a `422`
+`urn:...:unmappable-instruction` at ingest for what cannot be synthesised. `GeneratedBindingsTest`
+pins the generated accessors so the T008 mapper cannot be written against a remembered API.
+
+**Two SpotBugs findings, fixed at the cause**
+
+`CT_CONSTRUCTOR_THROW` on `HardenedXmlParser` and `Iso20022Schemas`: both throw from their
+constructors (a platform that cannot be hardened, a schema that will not compile). A subclass of
+a class that throws mid-construction can observe the half-built object. Both are now `final`,
+which is also just correct — "a more permissive parser" is precisely what must not exist.
+
+**Traps for the next session**
+
+- `Iso20022SchemasTest` reads the expected digests back out of `NOTICE.md` rather than
+  re-typing them, so editing a schema without updating the notice fails the gate. Do not
+  "fix" that test by hard-coding a digest.
+- The generated root type is not `@XmlRootElement`. Bind with
+  `unmarshaller.unmarshal(node, Document.class).getValue()`, never a re-parse from bytes.
+- `SupplementaryDataEnvelope1.getAny()` returns `Object` (`@XmlAnyElement(lax = true)`), so a
+  `ds:Signature` arrives as a DOM `Element`. That is what makes ADR 0006 work.
+
+## 2026-08-19 — T004 ingest endpoint, XSD validation, XXE rejection, RFC 9457
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, **47 tests**, 0 Checkstyle violations,
+SpotBugs clean, **84.9 % line coverage**.
+
+**Files:** `api/{ProblemType, ApiExceptionHandler}.java` ·
+`ingest/{PaymentInstructionController, PaymentIngestService, Pain001Validator,
+XsdValidationException, PayloadTooLargeException}.java` ·
+`support/{Pain001Signer, TestXml}.java` + `Pain001SignerTest` ·
+`ingest/PaymentInstructionIngestTest.java` · `scripts/generate-test-pki.sh` ·
+`src/test/resources/pki/*` · pom (springdoc 2.9.0) · application.yml
+(`spring.mvc.problemdetails.enabled`)
+
+**Three things that would have shipped as false guarantees**
+
+1. **The 413 was decorative.** `@RequestBody byte[]` makes Spring's converter buffer the entire
+   body into heap *before* handler code runs, and Tomcat's `maxPostSize` applies only to
+   form-encoded bodies — so `application/xml` had no limit at all. The cap would have been
+   checked against an array that already existed, satisfying the AC's words and protecting
+   nothing. The controller now reads from `HttpServletRequest.getInputStream()` with a bounded
+   loop plus an early `Content-Length` rejection. `rejectsAnOversizedChunkedBodyWithoutBufferingItAll`
+   streams **10 MB with no Content-Length** — the only shape that distinguishes a real limit from
+   a decorative one. On a container sized by `MaxRAMPercentage` this was an OOM, not a 413.
+2. **`Validator.validate(new DOMSource(dom))` cannot produce an XPath.** A DOM has no source
+   positions, so `SAXParseException` reports line/column `-1` — and a line number is not an XPath
+   anyway. The AC requires a non-empty `xpath` per violation, so this was a blocked AC, not a
+   cosmetic one. `Pain001Validator` replays the DOM as SAX events into a `ValidatorHandler` with
+   a path-tracking filter **upstream** of the validator (upstream matters: the filter must push
+   the element before the validator can complain about it). Produces
+   `/Document/CstmrCdtTrfInitn/PmtInf[2]/PmtMtd`, asserted by a test that breaks only the second
+   `PmtInf`.
+3. **The parser's throwing ErrorHandler is wrong for validation.** Reusing it yields the first
+   violation only, and the AC demands one entry per violation. Validation uses a separate
+   collecting handler that still throws on `fatalError`.
+
+**ADR 0005 corrected.** It claimed hardening lives in exactly one factory. The XPath mechanism
+adds a `TransformerFactory`, now hardened identically and recorded in the ADR's accepted costs.
+It performs no parse — it walks the tree the first parse produced — so the TOCTOU property holds.
+
+**The signer self-tests.** `Pain001SignerTest` signs and then validates its own output with
+`XMLSignatureFactory`. Without it, a broken signer gives a green T004 (which does not verify
+signatures) and then fails T005 on the *valid* fixture, where every instinct is to debug the
+verifier. Two traps it encodes: serialise with `OutputKeys.INDENT="no"` (any whitespace the
+serialiser invents was not in the signed tree), and sign into a `SplmtryData/Envlp` that already
+exists — the envelope is momentarily empty and therefore not schema-valid standing alone, which
+is fine because the digest input is never schema-validated.
+
+**Two SpotBugs findings, both judged rather than reflexively suppressed**
+
+- `CT_CONSTRUCTOR_THROW` on `PaymentIngestService` → made `final` (same fix as T003).
+- `EI_EXPOSE_REP`/`EI_EXPOSE_REP2` on `AcceptedInstruction.instruction` → suppressed for that one
+  class, with reasoning in the filter. A defensive copy would deep-clone an entire ISO 20022
+  object graph twice per request against the 500 req/s budget, to guard an aliasing bug that
+  cannot occur: the record is created by the pipeline, consumed once, never escapes the request.
+
+**Checkstyle:** `ConstantName` now permits `log`/`logger` (SLF4J convention); `IllegalCatch`
+suppressed in the *test support package only*, where helpers translate the JDK's checked-exception
+zoo into `IllegalStateException` **with the cause** rather than swallowing anything.
+
+**Trap for the next session:** `PaymentInstructionIngestTest` has an `@AfterEach` that scans every
+error body the class produced for `java.`, `\tat `, `org.springframework`, `SELECT `, `Caused by`.
+Any new error path added anywhere must keep that green — it is the leak check for the whole suite.
+
+## 2026-08-19 — T005 XMLDSig core validation
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, 57 tests, 83.7 % coverage.
+
+**Files:** `signature/{XmlSignatureVerifier, SignatureRejectedException}.java` ·
+`signature/SignatureVerificationTest.java` · `PaymentIngestService` (verify step) ·
+`ApiExceptionHandler` (401 handler)
+
+**Design notes worth keeping**
+
+- The signature is located by **exact path**, never by searching the tree for a `ds:Signature`.
+  Searching is the enabling condition for signature wrapping. A relocated signature is therefore
+  reported `signature-missing`, not `signature-invalid`: from our side there is no signature where
+  a signature is read from, and calling it invalid would imply we tried to verify it.
+- `requireSingleWholeDocumentReference` rejects anything but one `URI=""` reference **before**
+  validation runs. A fragment reference would let a signature cover a chosen subtree while the
+  rest of the document went unsigned — the document verifies and still does not mean what it says.
+- One `SignatureRejectedException` carrying a `ProblemType`, rather than four exception classes.
+  The distinction the caller sees is preserved; three extra files and one more place for the
+  mapping to drift are not.
+
+**An AC that could not be met as written, and why the fix is better**
+
+"A document carrying two `ds:Signature` elements returns 401" failed with **400**. Root cause:
+`Envlp` is `<xs:any maxOccurs="1">`, so two signatures in one envelope is a *schema* violation
+caught before the verifier runs. The test was building an unrealistic document. `SplmtryData` is
+`maxOccurs="unbounded"`, so the case that actually matters — a schema-valid document where an
+implementation could plausibly pick one signature and honour it — needs two blocks. Both shapes
+now have their own test, so a future reordering of validate-before-verify has to change an
+assertion deliberately rather than silently.
+
+## 2026-08-19 — T006 PKIX trust anchoring
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, **64 tests**, **85.5 % coverage**.
+
+**Files:** `signature/{CertificateTrustValidator, SignatureProperties}.java` ·
+`signature/CertificateTrustTest.java` · `PaymentIngestService` (trust step) ·
+`application.yml` · `PostgresIntegrationTest` (test anchors) · `docker-compose.yml` (mount)
+
+**The property the slice exists to prove:** a signature from `untrusted-signer.p12` is
+cryptographically perfect and returns `certificate-untrusted`, **not** `signature-invalid`.
+`expired-signer.p12` chains to the same root and returns `certificate-expired`. Three outcomes,
+three URNs, one `401`.
+
+**Details that cost time**
+
+- PKIX validates a path *from* an anchor, so the anchor must not be in the path. Senders routinely
+  include the root in `KeyInfo`, so trailing self-signed certificates are stripped — but only while
+  more than one remains, otherwise a lone self-signed certificate would vanish instead of correctly
+  failing to chain.
+- `CertificateFactory.generateCertificates` **throws** on a PEM containing no certificate rather
+  than returning an empty collection, so the "empty truststore" path and the "unreadable file" path
+  both had to produce the same operator message. Two messages for one cause is how a five-minute
+  fix becomes an hour at 3am.
+- Validity is checked before PKIX and reported separately. PKIX would catch expiry too, but as a
+  path failure — and "renew your certificate" is a different conversation from "who are you".
+
+**Compose now mounts `src/test/resources/pki/trust-anchors.pem`** so `docker compose up` still
+works with nothing else installed. The comment there says plainly that the matching private key is
+committed to this repository, so anyone can sign a document that stack accepts. It is not a
+production trust set and must not be mistaken for one.
+
+**Two assertions read source files, deliberately.** `org.jcp.xml.dsig.secureValidation` and
+`setRevocationEnabled(false)` are set on JDK objects with no getters, and behaviour cannot
+distinguish them — a valid signature still validates with secure validation off. Asserting the
+source is the only way to hold ADR 0004's claims to account, and it fails loudly if someone
+deletes a line to make an exotic algorithm work.
+
+## 2026-08-19 — T007 idempotent persistence and status history
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, **71 tests**, 0 Checkstyle violations,
+SpotBugs clean, **83.7 % coverage**.
+
+**Files:** `instruction/{InstructionStatus, PaymentInstructionRepository}.java` ·
+`ingest/{InstructionRecorder, DuplicateMessageIdException}.java` ·
+`ingest/{PaymentIngestService, PaymentInstructionController}.java` (wiring) ·
+`api/ApiExceptionHandler.java` (409) · `instruction/IdempotentPersistenceTest.java` ·
+`support/Concurrently.java`
+
+**The transaction boundary is a separate bean on purpose.** `@Transactional` on a method of
+`PaymentIngestService` called through `this.` is silently *not transactional* — the proxy is
+bypassed and the annotation does nothing. That failure mode is invisible in review and only
+surfaces as a half-written record after a crash. `InstructionRecorder` is its own `@Component` so
+the structure rules it out rather than relying on nobody making the mistake. Outbox rows join this
+same transaction in T008.
+
+**No `V2` migration.** `V1__baseline.sql` already creates every column. Splitting one table across
+two migrations with no deployed version in between is churn dressed as additivity; TASKS.md was
+amended rather than a pointless migration written.
+
+**Behaviour proven, not asserted:** 20 concurrent identical submissions → 20×202 and exactly one
+row and one history entry, resolved by `ON CONFLICT (msg_id) DO NOTHING` with no application
+locking. A different payload under the same `MsgId` → 409 carrying **both** digests, so the client
+can diff its own two payloads without opening a ticket. `received_at` is compared against
+`SELECT now()` to prove it is database time.
+
+**Two SpotBugs decisions**
+
+- `EI_EXPOSE_REP2` now fires on every constructor-injected Spring collaborator (`JdbcTemplate`,
+  `@Repository`). There is no sense in which those have an internal representation to defend and no
+  defensive copy you could make; constructor injection is mandated by the constitution, so every
+  class trips it. Excluded narrowly — **EI_EXPOSE_REP2 only, constructors only, our packages only**.
+  `EI_EXPOSE_REP` (the *returning* half) stays enabled everywhere and is the compensating control:
+  to actually leak a mutable array you must both store it and hand it back, and the second half is
+  still checked. The `byte[]` components that matter copy explicitly.
+- The `IllegalCatch` violation in the concurrency test was fixed at the cause, not suppressed:
+  `Future.get()` throws two checked exceptions that force every caller into `catch (Exception)`
+  boilerplate. `support/Concurrently.run` uses `CompletableFuture.join()` instead — failures still
+  propagate with their cause, unchecked. T009's two-relay test will reuse it.
+
+**Trap:** `InstructionRecorder` currently generates its own `correlationId` per ingest. T013 must
+replace that with the id propagated from the request filter, or the value stored on the row will
+not match the one returned in the `X-Correlation-Id` header — which is exactly what T013's
+end-to-end assertion checks.
+
+## 2026-08-19 — T008 outbox rows in the ingest transaction, pacs.008 mapping, 422
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, **84 tests**, 0 Checkstyle violations,
+SpotBugs clean, **83.9 % coverage**.
+
+**Files:** `db/migration/V2__outbox.sql` · `outbox/{Pacs008Mapper, Pacs008Properties,
+OutboxRepository, UnmappableInstructionException}.java` · `outbox/OutboxAndMappingTest.java` ·
+`PaymentIngestService`, `InstructionRecorder`, `ApiExceptionHandler`, `PaymentProcessorApplication`
+(Clock bean), `application.yml`, `docker-compose.yml` · `support/TestDatabase.java`
+
+**Mapping runs once, not twice.** ADR 0007 originally accepted a dry run followed by a real run.
+Mapping once before the transaction and carrying the result into it gives the same guarantee — an
+unmappable instruction is refused while the client is still listening — with half the CPU and with
+the check and the mapping being literally the same call, so they cannot drift. ADR 0007 corrected,
+including a new accepted cost (the rendered documents are held until commit) and an explicit
+statement that party `Id`/`CtctDtls` are not carried.
+
+**The Dockerfile broke twice, and the second fix is the important one**
+
+1. T006 made trust anchors mandatory, so the CDS training run could no longer refresh the context.
+   Fixed with a throwaway keytool certificate generated in the CDS stage and left there.
+2. T007 added a `@Repository` needing a `JdbcTemplate` — which the training run had *excluded* via
+   `spring.autoconfigure.exclude`. That approach was a trap: **every new bean depending on excluded
+   infrastructure breaks the image build, with an error that looks nothing like its cause.** The
+   training run now refreshes the real context with no exclusions at all and simply never connects
+   (Hikari `initialization-fail-timeout=-1`, Flyway off, Hibernate given its dialect explicitly).
+
+   **Both failures were silent**: `docker compose build app` failed, the `&&` chain short-circuited,
+   and the subsequent cold-start test measured a *stale image* and reported healthy. Always check
+   the build's own exit status, not just the health result.
+
+**Other notes**
+
+- `V2__outbox.sql`, not `V3` — TASKS.md said V3 because it assumed a V2 that T007 correctly dropped.
+- Emission idempotency is `UNIQUE (msg_id, pmt_inf_id)` plus `ON CONFLICT DO NOTHING`: a replayed
+  ingest creates no second event. Without it a client retry racing the original emits a duplicate
+  `pacs.008` — a duplicate payment instruction to the clearing side.
+- `support/TestDatabase.clear` centralises delete order. Seven tests failed identically on the new
+  foreign key in a `@BeforeEach` that had nothing to do with what they were testing; adding a table
+  now means editing one list.
+- Removed `OutboxRepository.countPending` — SpotBugs flagged an unboxing NPE path on it, and it had
+  no caller. Deleting speculative API beats fixing it.
+- A `Clock` bean now exists. It is used only for stamps (`pacs.008 GrpHdr/CreDtTm`, certificate
+  validity), never for anything a decision depends on — those stay database time.
+
+## 2026-08-19 — T009 relay publishes from the outbox with SELECT FOR UPDATE SKIP LOCKED
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS, **93 tests**, 0 Checkstyle violations, SpotBugs clean.
+Suite wall time dropped to 1:46 (from 8-9 min while the flakes were being chased).
+
+**Files:** `outbox/{OutboxPublisher, OutboxRelay, RelayProperties}.java` ·
+`OutboxRepository` (claim/markSent/correlation_id) · `V2__outbox.sql` (correlation_id column) ·
+`outbox/{OutboxRelayTest, OutboxConcurrencyTest}.java` · `support/KafkaIntegrationTest.java` ·
+`src/test/resources/application.properties` · pom (spring-kafka, testcontainers-kafka, awaitility) ·
+`application.yml` (producer + relay config) · `PaymentProcessorApplication` (@EnableScheduling)
+
+**Design**
+
+Publish-then-mark, in one transaction. A crash between the two rolls back the mark, releases the
+row lock, and the row is claimed again — the event is published twice. That is the at-least-once
+contract and it is the right way round: mark-then-publish loses the event entirely, and a payment
+that silently never reached clearing is far worse than one that arrived twice with the keys to
+deduplicate on. `RelayProperties` refuses to start unless `publish-timeout < transaction-timeout`,
+because the held-transaction cost ADR 0001 accepts is only acceptable while it is bounded.
+
+**Four test-infrastructure failures, and the third is the one worth remembering**
+
+1. Java text blocks reject `\x`; bytea literals now use `decode('..','hex')`, which needs no
+   backslash at all and cannot be mangled by a shell, a heredoc or a formatter. Two attempts were
+   lost to escaping before switching approach.
+2. Kafka retains records for the container's lifetime and the tests drain from the beginning, so
+   clearing the database is not isolation. Every relay test now uses its own `MsgId`
+   (`TestXml.fixtureWithMsgId`).
+3. **A cached Spring context keeps its scheduler running after its test class finishes.** The relay
+   from one context went on claiming rows from the shared database while another class was
+   asserting counts — surfacing as "expected 200 but was 125" in a test that had nothing to do with
+   the relay. Fixed structurally: `iso20022.relay.enabled=false` for the whole suite, exactly one
+   class turns it on, and that class is `@DirtiesContext(AFTER_CLASS)` so its scheduler dies with
+   it. This is not a test-only concern — it is the same reasoning as running N relays in
+   production, which is safe only because `SKIP LOCKED` makes them non-interfering.
+4. `awaitDrained()` asserted a **global** pending count against a database shared with every other
+   test class. Now scoped by `msg_id`.
+
+Concurrency is proven deterministically in `OutboxConcurrencyTest` with the scheduler off: 200 rows,
+two publishers, every row published, no `(msg_id, pmt_inf_id)` pair twice, both instances doing
+work — which is what distinguishes SKIP LOCKED from one relay serialising behind the other.
+
+**Also:** the test connection pool is capped at 5. Every cached context holds its pool open for the
+whole fork, and the production default of 20 exceeds PostgreSQL's `max_connections` once a handful
+of contexts are alive — a failure whose symptom (a relay that stops draining) looks nothing like
+its cause.
+
+## 2026-08-19 — T010 status query · T011 retry, backoff and dead-letter
+
+**Status:** both `[x]` DONE. Gate: BUILD SUCCESS, **109 tests**, 0 Checkstyle violations,
+SpotBugs clean, **88.4 % coverage**.
+
+**T010 files:** `instruction/{PaymentInstructionStatusController, InstructionStatusResponse,
+InstructionNotFoundException}.java` · `instruction/InstructionStatusQueryTest.java` ·
+`api/{ProblemType, ApiExceptionHandler}` (404, 400) · pom (validation starter)
+
+PII is dropped *in the response type*, not at each call site, so no future endpoint can leak it by
+reusing the record. The test scans the body for all eight party names and IBANs in the fixture.
+`InitgPty/Nm` is stored but deliberately never returned — it is a party name like any other.
+
+**T011 files:** `db/migration/V3__dead_letter.sql` · `outbox/{DeadLetterRepository,
+DeadLetterController}.java` · `outbox/OutboxPublisher` (per-row failure handling, batch budget) ·
+`RelayProperties` (max-attempts, backoff) · `outbox/DeadLetterTest.java`
+
+**Three genuine production bugs, all found by tests that were trying to assert something else**
+
+1. **The batch could not finish inside its own transaction.** `batch-size 100 x publish-timeout 8s`
+   is 800 seconds of work in a 15-second transaction. During a broker outage the transaction times
+   out and **everything rolls back — taking the attempt counts and the backoff with it**, so nothing
+   ever reaches the dead-letter table and the relay hot-loops on a dead broker forever. Fixed with a
+   batch budget derived from the transaction timeout (70 %); rows past it stay `PENDING` and their
+   locks release at commit. `BatchOutcome.abandoned` reports them.
+2. **`KafkaTemplate.send()` throws synchronously**, not through the future, for a record over
+   `max.request.size`, a serialisation failure, or a fenced producer. Those escaped the
+   `ExecutionException|TimeoutException` catch and aborted the whole batch — the exact failure this
+   class exists to absorb, and a too-large record is the most ordinary poison message there is.
+3. **`Duration.toSeconds()` truncated a sub-second backoff to zero**, so `next_attempt_at` became
+   `now()` and the row was reclaimed immediately: a configured setting silently doing nothing.
+   Backoff is computed in milliseconds now, and a test pins the sub-second case.
+
+**A failure deliberately does not roll the batch back.** Rolling back is the obvious move and it
+discards the attempt count and backoff along with it. Each row's failure is recorded and committed,
+and the loop continues — which is also exactly what stops one poison message blocking the queue.
+
+**The poison test uses a healthy broker.** Failure comes from a payload larger than
+`max.request.size`, not from stopping Kafka. That distinction is the point: a test that kills the
+broker cannot tell "this row is broken" from "everything is broken", which is the distinction the
+DLQ exists to make — and the container is shared with every other class in the fork.
+
+## 2026-08-19 — T012 terminal status sweeper
+
+**Status:** `[x]` DONE. Gate: BUILD SUCCESS **twice in a row**, **117 tests**, 88.1 % coverage.
+
+**Files:** `instruction/{InstructionStatusSweeper, InstructionStatusSweepScheduler}.java` ·
+`PaymentInstructionRepository` (claimInFlight, countOutcomes, transitionFromAccepted) ·
+`instruction/InstructionStatusSweeperTest.java` · `application.yml` · test properties
+
+This is the defect the planning review caught, now with a regression test that fails on the wrong
+implementation: **one event sent and one dead-lettered must be `PARTIALLY_DEAD_LETTERED`, never
+`PUBLISHED`.** Dead-lettering deletes the outbox row, so the natural predicate ("no non-SENT rows
+remain") is satisfied by a row that failed permanently — telling a customer their payment went out
+when half of it did not. The sweeper counts SENT outbox rows plus dead-letter rows against
+`nb_of_pmt_inf` instead. `theSweepDoesNotUseANotExistsPredicateOverOutboxStatus` asserts the wrong
+implementation is absent, because the wrong one passes every happy-path test and only fails once
+something dead-letters in production.
+
+Idempotency is the guarded `UPDATE ... WHERE status = 'ACCEPTED'`: history is appended only when it
+changes one row. Two sweepers racing 20 instructions produce exactly 20 transitions.
+
+**A flaky test was fixed by making it deterministic, not by widening a timeout.**
+`aRowIsNotReclaimedBeforeItsBackoffElapses` failed a publish and immediately retried, but the
+configured backoff is 50 ms and a real publish takes longer than that — the test was racing its own
+setup and proving only that it was slower than the backoff. The property is now asserted in two
+halves: a failure pushes `next_attempt_at` forward (one test), and the claim query respects it
+(another, with an explicit future timestamp).
+
+## 2026-08-19 — T013 observability · T014 admission control · T015 load · T016 durability · T017 docs
+
+**Status:** all `[x]` DONE. Final gate: `./mvnw -B clean verify` → **BUILD SUCCESS**,
+**139 tests**, 0 Checkstyle violations, SpotBugs clean, **89.5 % line coverage**, 2:18.
+
+**T013 — three things were configured but not in effect until a test proved otherwise**
+
+1. Two `application.yml` blocks were written by a script that used `str.replace()` without checking
+   the anchor matched, so **structured logging and tracing were silently never configured**. The
+   lesson is mechanical: never edit with `replace()` without asserting the anchor was found.
+2. `/actuator/prometheus` returned 404. The condition report said
+   `management.defaults.metrics.export.enabled is considered false` — now set explicitly. A 404 there
+   reads like a routing problem and is a metrics-export one.
+3. **`KafkaTemplate` emits no observation unless `spring.kafka.template.observation-enabled=true`**,
+   so the trace stopped at the broker — the one boundary a trace most needs to cross. Found only
+   because `TracingTest` asserts a Kafka span exists, against an in-memory exporter.
+
+Also: Logback's `ConsoleAppender` resolves `System.out` once at initialisation, so `System.setOut`
+captures nothing. `logsAreOneJsonObjectPerLine...` attaches an appender sharing the console
+appender's own encoder instead, and asserts byte-for-byte what the console receives. ECS nests
+`log.level`/`log.logger`; the AC was corrected to match reality rather than the reverse.
+
+**T015 — the load test measured the load test, twice**
+
+- v1 signed inside the request body callback. Gatling evaluates that on Netty event-loop threads, so
+  RSA signing serialised the injector: **42 req/s and zero `429`s** — the signature of a saturated
+  *generator*. Payloads are now pre-signed in parallel before the first request.
+- `Pain001Signer` reloaded the PKCS12 keystore per call and PBE key derivation is deliberately slow:
+  18 ms → 6.7 ms per document once cached. That helped every test, not just this one.
+- Gatling 3.15 needs Netty 4.2 (`io.netty.channel.IoHandle`); Boot's BOM pins 4.1 and it failed at
+  runtime with `NoClassDefFoundError`. Overriding `netty.version` is safe **here** because
+  `dependency:tree -Dincludes=io.netty` shows Gatling is the only thing that pulls Netty in.
+
+**Result, published as measured: 133 req/s at p99 176 ms, zero errors.** The **500 req/s target was
+not met** and has NOT been restated. The host has **2 logical CPUs** shared between the app,
+PostgreSQL, Kafka, Jaeger and the generator; the target assumes 4 dedicated vCPU. At 300 req/s the
+service shed 517 requests with `429` and kept serving the rest, which is the designed behaviour and
+a more useful result than a number that happened to hit a target.
+
+**T016 — durability passes under real SIGKILL**
+
+```
+durability: 253 acknowledged, 378 unanswered, 254 stored, 0 lost, 0 partial
+```
+
+Every `202` survived complete. The one extra stored row is an unanswered request whose transaction
+committed before the process died — the case the second assertion explicitly permits. The harness
+asserts exit code **137** first, so it cannot accidentally measure a graceful shutdown.
+
+**Two open items, both stated rather than quietly dropped**
+
+- **T001's CI workflow AC is still PARTIAL.** `.claude/settings.json` denies writes to
+  `.github/workflows/**`; the workflow is delivered at `docs/ci/github-actions-verify.yml` for the
+  human to install, and cannot be observed green until it is.
+- **T015's publish-lag AC is NOT MET** — the `payments.outbox.publish_lag` timer was never built.
+  `payments.outbox.oldest_pending_seconds` exists and is the alerting signal, but the per-event
+  percentile is not measured. Carried forward as **T018**.
+
+**Trap for the next session:** the host's port 5432 is answered by something other than this stack's
+PostgreSQL. Run the durability suite with `DB_PORT=55432` (and `APP_PORT=18080`, since 8080 is also
+taken) or it fails with a password-authentication error that looks like a credentials bug.
+
+**Next concrete action:** install `docs/ci/github-actions-verify.yml`, then `/slice T018`.
+
+## 2026-08-19 — review pass before declaring done
+
+Final gate: **BUILD SUCCESS, 139 tests, 0 Checkstyle violations, SpotBugs clean, 89.5 % coverage.**
+Working tree clean of build output; `src/test/resources/pki/*.p12` confirmed NOT ignored, so a fresh
+clone can run the signature, durability and load suites.
+
+Three defects found by review and fixed:
+
+1. **`PaymentIngestService.validateAndVerify` was public and had exactly one caller — itself.** A
+   public method on a `@Service` that runs the whole security pipeline and then returns *without
+   persisting* is a loaded gun: a future caller reaching for "just validate it" gets a document that
+   was verified and then silently dropped. It also handed out `AcceptedInstruction`, whose SpotBugs
+   suppression is justified on the grounds that the record never escapes the request — a public
+   accessor is exactly how it would escape. Now private, with the reasoning in the Javadoc.
+2. **`./mvnw -B verify -Pdurability` did not work as the README claimed.** The run that "passed"
+   earlier had `-DskipTests`, which suppresses failsafe too: BUILD SUCCESS, zero tests executed. The
+   profile now skips surefire (so only the durability suite runs) and skips JaCoCo (with the unit
+   suite skipped there is nothing to measure, and the rule was failing the build immediately after
+   the durability test had passed). The bare command now runs and passes: *256 acknowledged, 0 lost,
+   0 partial*.
+3. **`scripts/verify-readme.sh`** now extracts every fenced bash block and executes it. It
+   immediately found two things: the README piped to `| jq` while claiming you need only Docker and
+   `curl`, and the status-response example showed `PUBLISHED` with two history entries when the
+   service returns `ACCEPTED` with one (it becomes `PUBLISHED` a second later). Both fixed; the
+   README now shows the actual response and explains the gap.
+
+The script itself needed two fixes worth remembering: it split backslash continuations into separate
+commands and reported three failures for one multi-line `curl`; and matching a trailing backslash by
+regex could not survive awk, the shell and the file writer at once, so it compares against
+`sprintf("%c", 92)` instead.
+
+## 2026-08-19 — T018 publish-lag timer
+
+**Status:** `[x]` DONE. Gate: `./mvnw -B clean verify` → **BUILD SUCCESS**, **145 tests**,
+0 Checkstyle violations, SpotBugs clean, **89.5 % coverage**.
+
+**Files:** `outbox/OutboxRepository.java` (`markSent` returns the lag) ·
+`observability/PaymentMetrics.java` (Timer) · `outbox/OutboxPublisher.java` (records it) ·
+`outbox/PublishLagTest.java` (new) · `ReadmeExampleTest.java` (asserts the column) ·
+`README.md` · `docs/ARCHITECTURE.md` · `TASKS.md`
+
+**The lag is computed by the database**, via `UPDATE ... SET sent_at = now() ... RETURNING
+extract(epoch FROM (sent_at - created_at))`. Both endpoints then come from one clock, so a host whose
+time drifts cannot report a different lag for the same row and two relay instances cannot disagree
+about the same event. `theLagIsDatabaseTimeNotApplicationTime` asserts the reported value equals what
+the database itself computes, which is what would fail if someone rewrote this as `Instant.now()`
+minus a carried timestamp.
+
+**The measurement immediately falsified a target.** ARCHITECTURE.md §7 says p99 publish lag < 2 s.
+Measured over run B's 19,906 events: **p50 103 s, p95 151 s, p99 153 s.** The arithmetic locates it
+precisely — 9,953 accepted × 2 `PmtInf` = 19,906 events created in ~75 s (~265 events/s), and the
+relay was still draining ~78 s after the run ended (~130 events/s). Ingest produces events about
+twice as fast as the relay publishes them, so the backlog grows for the whole run and the lag is
+almost entirely queue time. **Nothing was lost** — every event reached the broker, which is the
+outbox doing its job — but the last of them waited two and a half minutes.
+
+Cause: `OutboxPublisher.publish` awaits **each** `send()` before starting the next, so every record
+pays a full `acks=all` round trip in series and the producer's own batching never gets anything to
+batch. **Raised as T019, not fixed here** — issuing a batch's sends and joining the futures together
+introduces a partial-batch failure mode (some futures succeed, others do not) that needs its own
+tests. The §7 target is left at 2 s; restating it to match a measurement is how a number stops
+meaning anything.
+
+**Two runs at the same offered rate gave materially different ingest latencies** (run A: p99 176 ms,
+zero errors; run B: p99 4,009 ms, 179 × `429`). Run A was on an otherwise-quiet host, B after a long
+session with more containers competing for the same two cores. Both are in the README table, labelled,
+rather than averaged — on a 2-core machine the measurement environment moves more than the code does.
+
+**Known limitation, documented at the call site:** the sample is recorded inside the transaction, so a
+rollback cannot un-record it and the row is republished and sampled again — the timer can over-count
+on rollback. The alternative is a `TransactionSynchronization` afterCommit hook; a lag metric that is
+slightly generous during a database failure beats one that is missing during a broker slowdown.
+
+**Trap:** `PublishLagTest` sets `max.request.size=8192` so its oversized row is genuinely
+undeliverable. Without it a 32 KB payload sails through the 1 MB default and
+`aFailedPublishRecordsNoLag` asserts nothing — it failed exactly that way first time.
+
+## 2026-08-19 — T019 publish a batch concurrently instead of one record at a time
+
+**Status:** `[x]` DONE. Gate: **BUILD SUCCESS**, **149 tests**, 0 Checkstyle violations,
+SpotBugs clean, **88.8 % coverage**.
+
+**Files:** `outbox/OutboxPublisher.java` (two-phase publish) ·
+`outbox/RelayThroughputTest.java` (new) · `support/TestDatabase.java` (atomic cleanup — see below) ·
+`ReadmeExampleTest.java` (regex scoped) · `README.md` · `docs/ARCHITECTURE.md` · `TASKS.md`
+
+**The fix.** Phase one issues every `send()` in the batch; phase two awaits the futures against the
+**same** deadline the batch budget already derived from the transaction timeout. Measured in
+`RelayThroughputTest`, against a sequential baseline timed in the same run on the same host:
+
+| | Sequential | Pipelined |
+|---|---:|---:|
+| Throughput | 64 events/s | **488 events/s** (7.6x) |
+| `records-per-request-avg` | **1.00** | **3.83** |
+
+`records-per-request-avg = 1.00` is the whole diagnosis in one number: awaiting each send means the
+producer never has a second record to put in a request, so `linger.ms` and `batch.size` are dead
+letters no matter what they are set to.
+
+**End to end (README run D): publish lag p99 153 s → 30.2 s, a 5x reduction over 18,900 events.**
+The §7 target of 2 s is **still missed by ~15x and is left as written.** What changed is where the
+constraint is: the relay in isolation now moves 488 events/s against ~252/s being created, so the
+publish path is no longer the bottleneck — what remains is two cores shared between ingest and the
+relay, and run D's own ingest numbers show it (p99 7.2 s, 682 shed, against 176 ms and zero on the
+quiet host of run A). The lag profile is flat (p50 29.0 s, p99 30.2 s), which is a backlog draining
+at a steady rate rather than individual slow publishes.
+
+**Assertion design worth keeping.** AC3 asked for "a recorded baseline rather than a wall-clock
+constant", and that distinction earned itself twice over. The isolated run measured 7.6x; the same
+test inside the full gate measured **3.3x**, because the suite loads the host. A constant like "200
+rows in under a second" would have passed on one and failed on the other while telling you nothing
+about the code. The first version of the AC1 test *was* timing-based and passed against the
+sequential implementation — replaced with the producer-metric assertion, which is the mechanism
+rather than a proxy for it.
+
+**A pre-existing race that this slice exposed.** `TestDatabase.clear` did four sequential `DELETE`s.
+`ObservabilityTest` is the only class running both the relay and the sweeper, and once the relay was
+fast enough to actually publish during cleanup, the sweeper began inserting a
+`payment_instruction_status_history` row **between** the history delete and the instruction delete —
+so the instruction delete hit a foreign key that had not existed a millisecond earlier. Now one
+`TRUNCATE` over all the tables: a single statement, foreign keys between them handled, and its
+ACCESS EXCLUSIVE lock makes a concurrent sweeper wait rather than interleave. **This file was outside
+the slice's committed list**; it was declared before being touched, because sequential deletes cannot
+be made safe from the calling side.
+
+**My own README-consistency test caught a false positive**, which is the point of it: the problem-type
+scan matched any backticked token in any table cell and started failing on `records-per-request-avg`
+in the new throughput table. Anchored to the error table's status-code column.
+
+**Trap for the next session:** `RelayThroughputTest` needs `iso20022.relay.batch-size=200`. At the
+default of 100 the claim takes half the rows and the comparison is against a different amount of work
+— it would still pass, while measuring the wrong thing.
+
+## 2026-08-20 — comment reduction, .gitignore, commit readiness
+
+Not a slice. Housekeeping requested directly, plus one defect that had to be
+fixed to keep the gate green.
+
+**Comments.** Repo-wide 1,814 comment lines -> 1,525 (20.4% -> 17.6% of
+non-blank lines); Java alone 1,415 -> 1,157 (18.8% -> 15.9%). Note the two
+denominators: an early measurement pass counted only `*.java` and so missed 399
+comment lines in `application.yml`, `docker-compose.yml`, the Flyway migrations,
+`pom.xml`, the Dockerfile and the shell scripts. Those were trimmed afterwards,
+lightly - migration comments are schema documentation (which column enforces
+idempotency, why database time, why each partial index) and
+`config/checkstyle/suppressions.xml` plus `config/spotbugs/exclude.xml` were
+left entirely alone, because CLAUDE.md requires every suppression to state its
+reason.
+
+Cut: banner dividers, the `final:
+half-built object` note repeated at three sites, javadoc that only restated the
+identifier it sat on, `@param`/`@return` tags that only restated the parameter
+name, log-level essays, and rationale duplicated across two or three files
+(kept at the canonical site, dropped at the echoes). Kept, compressed: security
+invariants (XXE, the single-parse TOCTOU argument, signature vs trust, PII
+projection, log injection, metric cardinality), every "the obvious
+implementation is wrong because X" note, ADR pointers, and the TEST-ONLY
+labels. Historical narrative about bugs already fixed was removed on the
+grounds that git history and this file already hold it.
+
+**Two comments turned out to be load-bearing for the build, in two different
+ways.** `UnusedImports` has `processJavadoc=true`, so an import referenced only
+from a `{@link}` becomes unused when its javadoc goes. And `EmptyBlock` is
+configured with `option=text` over `LITERAL_CATCH`, so four catch blocks whose
+only content was a comment became genuine Checkstyle violations - the comment
+*was* the block body. Those four are restored, terse. Worth knowing before the
+next such pass: run `./mvnw -B spotless:apply` before `verify`, because removing
+a comment changes wrap points and Spotless will rejoin lines that only wrapped
+around it.
+
+**Defect fixed: `TestDatabase.clear` raced a live scheduler, three ways.** Worth
+reading in full, because two plausible fixes each traded one failure for
+another and only the third attempt holds.
+
+Three test classes deliberately run the relay and the sweeper against the same
+tables a `@BeforeEach` is clearing, so cleanup genuinely competes with a
+background writer. Measured, in order:
+
+1. Four sequential DELETEs (pre-T019): the sweeper inserts a history row between
+   the history delete and the instruction delete, and the instruction delete
+   violates a foreign key.
+2. `TRUNCATE` (T019): closes that window, but takes ACCESS EXCLUSIVE on all four
+   tables and deadlocks against a scheduler holding ACCESS SHARE on them in a
+   different order. Surfaced this session as `RelayThroughputTest.clear ->
+   deadlock detected`.
+3. One statement, data-modifying CTEs for the children and the parent as the
+   final DELETE: takes only ROW EXCLUSIVE and ROW SHARE, so it *cannot*
+   deadlock - lock modes confirmed via `pg_locks` against the running database.
+   But it **reintroduced failure 1**, because the parent delete's `NO ACTION`
+   foreign-key trigger fires at statement end against a *fresh* snapshot and so
+   still sees a history row the sweeper committed mid-statement. Reproduced on
+   1 of 3 runs of the four contending classes.
+
+So the statement shape cannot fix this; only removing the concurrency could, and
+these classes exist in order to run those schedulers. `clear` now keeps the
+single-statement form and retries up to five times on
+`DataIntegrityViolationException` or `PessimisticLockingFailureException` - the
+only two conflicts a concurrent writer can cause - and rethrows anything else
+immediately rather than retrying a real defect into a timeout. It terminates
+because each pass removes the rows the sweeper needs to generate more work.
+Verified 4 of 4 green on the contention command that previously failed 1 in 3.
+
+The lesson worth keeping: one green gate was not evidence here. The T019
+deadlock also passed its own green gate, and so did this session's first fix.
+
+**Remaining fat, if another pass is wanted.** It is the same category already
+cut, but across files rather than within them: the `@ConfigurationProperties`
+record javadoc restates `application.yml`'s comments almost verbatim, the
+exception-class javadoc restates `ProblemType`'s taxonomy paragraph, and
+`PaymentIngestService`'s numbered pipeline restates ARCHITECTURE.md section 4.
+Each of those pairs could keep one copy.
+
+**.gitignore.** Added `.claude/`. `.mvn` is ignored
+*except* `.mvn/wrapper/maven-wrapper.properties`, which is what makes `./mvnw`
+work on a fresh clone - ignoring all of `.mvn` would break the README's "Docker
+and curl, nothing else" promise and leave CI with no Maven. Dropped the
+`!.mvn/wrapper/maven-wrapper.jar` negation; that file does not exist.
+
+**Still outstanding for the human.** `.claude/` was committed in a920fc9, so the
+new ignore rule is inert until `git rm -r --cached .claude`. `CLAUDE.md` and
+`goals/` are tracked and are the same category of agent scaffolding - left alone
+deliberately, since they may be wanted as portfolio evidence. No git remote is
+configured.
+
+**New tasks recorded:** T020 (413 is not delivered when the client sends
+`Expect: 100-continue`), T021 (the Kafka healthcheck has never passed - it uses
+a bash builtin under busybox, and nothing reads it because the app depends on
+`service_started`), T022 (`RelayThroughputTest`'s wall-clock ratio inverts when
+the class runs alongside other scheduler-enabled classes on two cores; it is
+measuring the host as much as the code, and must not be fixed by lowering the
+threshold).
+
+`.git-commit-msg.txt` rewritten for what this actually is - the initial
+application commit of 130 files - rather than the T019 message it still carried.
+It is deliberately NOT gitignored: CLAUDE.md's state-file table lists it as a
+deliverable the human consumes, so that is the human's call, not a silent one.
+
+Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 149 tests, 0 Checkstyle,
+0 SpotBugs, coverage checks met.

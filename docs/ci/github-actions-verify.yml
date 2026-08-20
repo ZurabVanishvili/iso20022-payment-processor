@@ -1,0 +1,65 @@
+# Proposed CI workflow — copy to .github/workflows/verify.yml
+#
+# This file lives under docs/ because .claude/settings.json denies writes to
+# .github/workflows/**. That is a deliberate project policy: workflow files are the
+# human author's to install. Nothing here is active until it is copied into place.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: mvnw verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Integration tests run against real engines via Testcontainers from T002 onward.
+      # ubuntu-latest ships a working Docker daemon, so nothing extra is needed here.
+      - name: Verify
+        run: ./mvnw -B clean verify
+
+      - name: Upload JaCoCo report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: target/site/jacoco/
+          if-no-files-found: ignore
+
+  durability:
+    name: docker kill durability (T016)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: verify
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Durability suite
+        run: ./mvnw -B verify -Pdurability

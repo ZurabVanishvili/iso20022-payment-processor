@@ -1,0 +1,459 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.5.16</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>dev.payments</groupId>
+  <artifactId>iso20022-payment-processor</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <name>iso20022-payment-processor</name>
+  <description>Ingests signed ISO 20022 pain.001 payment initiations and emits pacs.008 events via a transactional outbox</description>
+
+  <properties>
+    <java.version>21</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+    <!-- Plugin versions are pinned; the build must not drift with the local Maven install. -->
+    <spotless.version>3.10.0</spotless.version>
+    <palantir-java-format.version>2.97.0</palantir-java-format.version>
+    <checkstyle.plugin.version>3.6.0</checkstyle.plugin.version>
+    <checkstyle.version>14.0.0</checkstyle.version>
+    <spotbugs.plugin.version>4.10.3.0</spotbugs.plugin.version>
+    <jacoco.version>0.8.15</jacoco.version>
+    <jacoco.line.coverage>0.80</jacoco.line.coverage>
+    <jaxb-maven-plugin.version>4.0.16</jaxb-maven-plugin.version>
+    <springdoc.version>2.9.0</springdoc.version>
+    <gatling.version>3.15.1</gatling.version>
+    <!-- Spring Boot's BOM pins Netty to the 4.1 line; Gatling 3.15 needs 4.2 (io.netty.channel.IoHandle
+         is new there) and silently gets downgraded, failing at run time with NoClassDefFoundError.
+         Overriding is safe here because Gatling is the ONLY thing that pulls Netty in - the runtime
+         stack is Tomcat, the Kafka client and an OTLP exporter over OkHttp, none of which use it.
+         Verified with: ./mvnw dependency:tree -Dincludes=io.netty -->
+    <netty.version>4.2.14.Final</netty.version>
+    <gatling-maven-plugin.version>4.21.10</gatling-maven-plugin.version>
+    <failsafe.version>3.5.6</failsafe.version>
+
+    <!-- Generated JAXB bindings. Excluded from coverage and static analysis everywhere:
+         they are a mechanical projection of the ISO 20022 XSDs, so measuring them would
+         report on the code generator rather than on anything a reviewer can act upon. -->
+    <generated.package.root>dev.payments.iso20022.generated</generated.package.root>
+    <generated.path.root>dev/payments/iso20022/generated</generated.path.root>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-actuator</artifactId>
+    </dependency>
+
+    <!-- JPA carries the entity/read model. The concurrency-critical statements
+         (ON CONFLICT DO NOTHING, FOR UPDATE SKIP LOCKED) are hand-written SQL over
+         JdbcTemplate, because their correctness depends on the exact statement issued. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-core</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.flywaydb</groupId>
+      <artifactId>flyway-database-postgresql</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+
+    <!-- JAXB. The bindings are generated from the official XSDs at build time; nothing in
+         src/main/java hand-writes an ISO 20022 type. -->
+    <dependency>
+      <groupId>jakarta.xml.bind</groupId>
+      <artifactId>jakarta.xml.bind-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.glassfish.jaxb</groupId>
+      <artifactId>jaxb-runtime</artifactId>
+    </dependency>
+
+    <!-- Jakarta Bean Validation at the boundary: path and query parameters are validated before
+         they reach a repository, so a malformed identifier is a 400 rather than a query. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-validation</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.kafka</groupId>
+      <artifactId>spring-kafka</artifactId>
+    </dependency>
+
+    <!-- Observability. Prometheus for metrics; OTel for traces, bridged through Micrometer so
+         instrumentation is vendor-neutral and the exporter is a configuration choice. -->
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-tracing-bridge-otel</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-exporter-otlp</artifactId>
+    </dependency>
+
+    <!-- OpenAPI. The 2.x line is the Spring Boot 3 line; springdoc 3.x targets Boot 4. -->
+    <dependency>
+      <groupId>org.springdoc</groupId>
+      <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+      <version>${springdoc.version}</version>
+    </dependency>
+
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Integration tests run against the real engine. H2 and in-memory substitutes are
+         forbidden: they hide dialect, jsonb and SKIP LOCKED behaviour, which is precisely
+         the behaviour this system depends on. -->
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>kafka</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.awaitility</groupId>
+      <artifactId>awaitility</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Gatling, in test scope rather than behind the profile that RUNS it. The simulation then
+         compiles on every build, so it cannot rot into something that no longer matches the API it
+         is supposed to exercise - which is the usual fate of a load test nobody runs for a month.
+         Surefire ignores it: the class is a Simulation, not a *Test. -->
+    <dependency>
+      <groupId>io.gatling.highcharts</groupId>
+      <artifactId>gatling-charts-highcharts</artifactId>
+      <version>${gatling.version}</version>
+      <scope>test</scope>
+    </dependency>
+
+    <!-- An in-memory span exporter, so the trace assertions are real spans rather than a
+         collector that has to be stood up and polled. -->
+    <dependency>
+      <groupId>io.opentelemetry</groupId>
+      <artifactId>opentelemetry-sdk-testing</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+
+      <!-- XSD-driven binding generation. Two executions rather than one, because both
+           schemas declare a type literally named "Document" in different namespaces; a
+           single generation unit would collide on the class name. -->
+      <plugin>
+        <groupId>org.jvnet.jaxb</groupId>
+        <artifactId>jaxb-maven-plugin</artifactId>
+        <version>${jaxb-maven-plugin.version}</version>
+        <configuration>
+          <schemaDirectory>${project.basedir}/src/main/resources/xsd</schemaDirectory>
+          <!-- Each execution owns its own package, so the episode file (which records
+               namespace-to-package bindings for reuse) would be written twice to the same
+               path. Nothing consumes it here. -->
+          <episode>false</episode>
+          <strict>true</strict>
+        </configuration>
+        <executions>
+          <execution>
+            <id>generate-pain001</id>
+            <goals>
+              <goal>generate</goal>
+            </goals>
+            <configuration>
+              <schemaIncludes>
+                <include>pain.001.001.09.xsd</include>
+              </schemaIncludes>
+              <generatePackage>${generated.package.root}.pain001</generatePackage>
+              <generateDirectory>${project.build.directory}/generated-sources/xjc-pain001</generateDirectory>
+            </configuration>
+          </execution>
+          <execution>
+            <id>generate-pacs008</id>
+            <goals>
+              <goal>generate</goal>
+            </goals>
+            <configuration>
+              <schemaIncludes>
+                <include>pacs.008.001.09.xsd</include>
+              </schemaIncludes>
+              <generatePackage>${generated.package.root}.pacs008</generatePackage>
+              <generateDirectory>${project.build.directory}/generated-sources/xjc-pacs008</generateDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- Formatting. Spotless is the single source of truth for layout so Checkstyle
+           never has to argue about whitespace. -->
+      <plugin>
+        <groupId>com.diffplug.spotless</groupId>
+        <artifactId>spotless-maven-plugin</artifactId>
+        <version>${spotless.version}</version>
+        <configuration>
+          <!-- Authored on Windows, verified in Linux CI. Pin the line ending here rather
+               than inferring it from the platform, or the gate result depends on who ran it. -->
+          <lineEndings>UNIX</lineEndings>
+          <java>
+            <palantirJavaFormat>
+              <version>${palantir-java-format.version}</version>
+            </palantirJavaFormat>
+            <removeUnusedImports/>
+            <trimTrailingWhitespace/>
+            <endWithNewline/>
+            <includes>
+              <include>src/main/java/**/*.java</include>
+              <include>src/test/java/**/*.java</include>
+            </includes>
+          </java>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <phase>verify</phase>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- Static analysis: semantic rules only. Layout belongs to Spotless. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-checkstyle-plugin</artifactId>
+        <version>${checkstyle.plugin.version}</version>
+        <dependencies>
+          <dependency>
+            <groupId>com.puppycrawl.tools</groupId>
+            <artifactId>checkstyle</artifactId>
+            <version>${checkstyle.version}</version>
+          </dependency>
+        </dependencies>
+        <configuration>
+          <configLocation>config/checkstyle/checkstyle.xml</configLocation>
+          <includeTestSourceDirectory>true</includeTestSourceDirectory>
+          <consoleOutput>true</consoleOutput>
+          <failsOnError>true</failsOnError>
+          <violationSeverity>warning</violationSeverity>
+          <!-- Hand-written sources only. XJC output is added as a source root by the JAXB
+               plugin, and linting a code generator's output tells us nothing. -->
+          <sourceDirectories>
+            <sourceDirectory>${project.basedir}/src/main/java</sourceDirectory>
+          </sourceDirectories>
+          <testSourceDirectories>
+            <testSourceDirectory>${project.basedir}/src/test/java</testSourceDirectory>
+          </testSourceDirectories>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <phase>verify</phase>
+          </execution>
+        </executions>
+      </plugin>
+
+      <plugin>
+        <groupId>com.github.spotbugs</groupId>
+        <artifactId>spotbugs-maven-plugin</artifactId>
+        <version>${spotbugs.plugin.version}</version>
+        <configuration>
+          <effort>Max</effort>
+          <threshold>Medium</threshold>
+          <excludeFilterFile>config/spotbugs/exclude.xml</excludeFilterFile>
+        </configuration>
+        <executions>
+          <execution>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <phase>verify</phase>
+          </execution>
+        </executions>
+      </plugin>
+
+      <plugin>
+        <groupId>org.jacoco</groupId>
+        <artifactId>jacoco-maven-plugin</artifactId>
+        <version>${jacoco.version}</version>
+        <configuration>
+          <excludes>
+            <!-- The @SpringBootApplication entry point is a framework hand-off: its only
+                 statement is SpringApplication.run, which no unit test can exercise without
+                 starting a second context. Excluded so the coverage number measures our logic. -->
+            <exclude>**/PaymentProcessorApplication.class</exclude>
+            <!-- Generated JAXB bindings: a mechanical projection of the ISO 20022 XSDs.
+                 Including them would let ~10k lines of generated getters dominate the
+                 coverage number in either direction. -->
+            <exclude>${generated.path.root}/**</exclude>
+          </excludes>
+        </configuration>
+        <executions>
+          <execution>
+            <id>prepare-agent</id>
+            <goals>
+              <goal>prepare-agent</goal>
+            </goals>
+          </execution>
+          <execution>
+            <id>report</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>report</goal>
+            </goals>
+          </execution>
+          <execution>
+            <id>check-line-coverage</id>
+            <phase>verify</phase>
+            <goals>
+              <goal>check</goal>
+            </goals>
+            <configuration>
+              <haltOnFailure>true</haltOnFailure>
+              <rules>
+                <rule>
+                  <element>BUNDLE</element>
+                  <limits>
+                    <limit>
+                      <counter>LINE</counter>
+                      <value>COVEREDRATIO</value>
+                      <minimum>${jacoco.line.coverage}</minimum>
+                    </limit>
+                  </limits>
+                </rule>
+              </rules>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- Durability. Runs the docker kill test, which needs the compose stack and takes a couple of
+         minutes, so it is not part of the default gate. `./mvnw -B verify -Pdurability`. The class
+         is named *IT and only failsafe picks it up, so an ordinary `verify` never starts it by
+         accident and never leaves a killed container behind. -->
+    <profile>
+      <id>durability</id>
+      <build>
+        <plugins>
+          <!-- Only the durability suite runs under this profile. Without this, `verify -Pdurability`
+               also runs the whole unit suite - starting Testcontainers alongside a live compose
+               stack - and the README command would be a different thing from the one that was
+               actually tested. -->
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <skip>true</skip>
+            </configuration>
+          </plugin>
+          <!-- Coverage is the default gate's job. With the unit suite skipped there is nothing to
+               measure here, and leaving the rule on made `verify -Pdurability` fail on coverage
+               immediately after the durability test had passed - a red build that says nothing
+               about durability. -->
+          <plugin>
+            <groupId>org.jacoco</groupId>
+            <artifactId>jacoco-maven-plugin</artifactId>
+            <configuration>
+              <skip>true</skip>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-failsafe-plugin</artifactId>
+            <version>${failsafe.version}</version>
+            <configuration>
+              <includes>
+                <include>**/*IT.java</include>
+              </includes>
+            </configuration>
+            <executions>
+              <execution>
+                <goals>
+                  <goal>integration-test</goal>
+                  <goal>verify</goal>
+                </goals>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+
+    <!-- Load test. Deliberately NOT part of `verify`: it needs the compose stack running and it
+         takes minutes. `./mvnw -B gatling:test -Ploadtest` after `docker compose up -d`. -->
+    <profile>
+      <id>loadtest</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>io.gatling</groupId>
+            <artifactId>gatling-maven-plugin</artifactId>
+            <version>${gatling-maven-plugin.version}</version>
+            <configuration>
+              <simulationClass>dev.payments.iso20022.loadtest.IngestSimulation</simulationClass>
+              <jvmArgs>
+                <!-- The whole run's payloads are signed and held in memory before the first
+                     request, so the driver never does crypto on an event-loop thread. That costs
+                     heap: roughly 4.5 KB per request. -->
+                <jvmArg>-Xmx3g</jvmArg>
+                <jvmArg>-Dloadtest.baseUrl=${loadtest.baseUrl}</jvmArg>
+                <jvmArg>-Dloadtest.rate=${loadtest.rate}</jvmArg>
+                <jvmArg>-Dloadtest.duration=${loadtest.duration}</jvmArg>
+                <jvmArg>-Dloadtest.ramp=${loadtest.ramp}</jvmArg>
+              </jvmArgs>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+      <properties>
+        <loadtest.baseUrl>http://localhost:8080</loadtest.baseUrl>
+        <loadtest.rate>500</loadtest.rate>
+        <loadtest.duration>300</loadtest.duration>
+        <loadtest.ramp>30</loadtest.ramp>
+      </properties>
+    </profile>
+  </profiles>
+</project>

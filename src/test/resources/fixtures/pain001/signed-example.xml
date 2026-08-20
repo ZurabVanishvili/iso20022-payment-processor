@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?><!--
+  Canonical valid pain.001.001.09 fixture. Two PmtInf blocks, so it exercises the
+  one-pacs.008-per-PmtInf emission grain rather than a degenerate single-batch case.
+
+  It is also deliberately MAPPABLE: every CdtTrfTxInf carries CdtrAgt, Cdtr and
+  Amt/InstdAmt. Those are optional in pain.001 but mandatory in pacs.008, so a fixture
+  without them would be schema-valid and still rejected with 422 (ADR 0007).
+--><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>DEMO-0001</MsgId>
+      <CreDtTm>2026-08-19T09:00:00</CreDtTm>
+      <NbOfTxs>3</NbOfTxs>
+      <CtrlSum>1350.00</CtrlSum>
+      <InitgPty>
+        <Nm>Acme Manufacturing NV</Nm>
+      </InitgPty>
+    </GrpHdr>
+
+    <PmtInf>
+      <PmtInfId>PMT-A</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <NbOfTxs>2</NbOfTxs>
+      <CtrlSum>1100.00</CtrlSum>
+      <ReqdExctnDt>
+        <Dt>2026-08-20</Dt>
+      </ReqdExctnDt>
+      <Dbtr>
+        <Nm>Acme Manufacturing NV</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>DE89370400440532013000</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BICFI>DEUTDEFFXXX</BICFI>
+        </FinInstnId>
+      </DbtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+      <CdtTrfTxInf>
+        <PmtId>
+          <InstrId>INSTR-A1</InstrId>
+          <EndToEndId>E2E-A1</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">750.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>BNPAFRPPXXX</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Fournitures Bleues SARL</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>FR1420041010050500013M02606</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Invoice 2026-4471</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>E2E-A2</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">350.00</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>INGBNL2AXXX</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Van Dijk Logistiek BV</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>NL91ABNA0417164300</IBAN>
+          </Id>
+        </CdtrAcct>
+      </CdtTrfTxInf>
+    </PmtInf>
+
+    <PmtInf>
+      <PmtInfId>PMT-B</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>250.00</CtrlSum>
+      <ReqdExctnDt>
+        <Dt>2026-08-21</Dt>
+      </ReqdExctnDt>
+      <Dbtr>
+        <Nm>Acme Manufacturing NV</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>DE89370400440532013001</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BICFI>DEUTDEFFXXX</BICFI>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>E2E-B1</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">250.00</InstdAmt>
+        </Amt>
+        <ChrgBr>SHAR</ChrgBr>
+        <CdtrAgt>
+          <FinInstnId>
+            <BICFI>CITIGB2LXXX</BICFI>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Northgate Supplies Ltd</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>GB29NWBK60161331926819</IBAN>
+          </Id>
+        </CdtrAcct>
+      </CdtTrfTxInf>
+    </PmtInf>
+  <SplmtryData><Envlp><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI=""><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>k8Y1JYfwaNp8fZJ6VoiJznUsFM/17lHT+BL5qJLjHFE=</DigestValue></Reference></SignedInfo><SignatureValue>eucBvJzfx43l/3ocHsTIaQjs6qb4vU5wJJoIzv1jex43t9e7yvqeSqq8kesxo2KbCdfyRrJXBkDu&#xD;
+/MQIxHeOaSjPZdlu1NnXW0uk4JEG5wFoKWYasF50bIUoy9aJJwJvB76FfG53321kDvbA8vEB4Jx1&#xD;
+PC6dYoO4JC9mX4PI7eHKfixeCv9gKFm511hHiDdspqozjoBU9LQbAKH+ZuC101Bb42VcSLOjdELH&#xD;
+daYhPwCCnpEhPrVn4Zpt+cRQq6wkZOvAhDBjcpcSAt6nD9346RnX6GPC4QRYhbauKrwFTsVh8nnL&#xD;
+Ev8LOowYMoaB6+6tPQP4gUM8ROPQPGJ0QB6ROg==</SignatureValue><KeyInfo><X509Data><X509Certificate>MIID0TCCArmgAwIBAgIIAYLRbKWeBIkwDQYJKoZIhvcNAQEMBQAwfzELMAkGA1UEBhMCWFgxDzAN&#xD;
+BgNVBAoTBk5vYm9keTEqMCgGA1UECxMhUGF5bWVudHMgUmVmZXJlbmNlIEltcGxlbWVudGF0aW9u&#xD;
+MTMwMQYDVQQDEypURVNULU9OTFktRE8tTk9ULVVTRS1JTi1QUk9EVUNUSU9OIFJvb3QgQ0EwHhcN&#xD;
+MjYwODE5MTYxMDUyWhcNMzYwODE2MTYxMDUyWjB+MQswCQYDVQQGEwJYWDEPMA0GA1UEChMGTm9i&#xD;
+b2R5MSowKAYDVQQLEyFQYXltZW50cyBSZWZlcmVuY2UgSW1wbGVtZW50YXRpb24xMjAwBgNVBAMT&#xD;
+KVRFU1QtT05MWS1ETy1OT1QtVVNFLUlOLVBST0RVQ1RJT04gU2lnbmVyMIIBIjANBgkqhkiG9w0B&#xD;
+AQEFAAOCAQ8AMIIBCgKCAQEAkKVNFcRBebC23VyggIztmyJFQc+wJbO1hF1WVTOLvxzJ9EDAaENb&#xD;
+IbJWY+boVKJeVHnOJZcgZSM724YE/F/jW/+f8NZFRg2L/L3biDZP11a8C31ZWAz0lY5iHxyF4nn5&#xD;
+dnYkD2btfdZe4gp05oEkuu35hKUuNxge6BWeefp1n9LHTYPpIwZ/AQiGvOi7BVfomcA6fggmlQdK&#xD;
++Ewu1sj27mf61jyQmKg4uZPhTZKzDA0BqHsxs4/L/dO7VbNIQclTtY1K6K0hx121RP/a7KSUsKMV&#xD;
+c+CUs5+xVaGMidwCxNWxJoHKQQdc1STz2bRi9SARXhlfJmQpfXB95sqezTcrQQIDAQABo1IwUDAd&#xD;
+BgNVHQ4EFgQUZ2zyF3FTEzUj8kRLfLuSZ4Y2dh8wDgYDVR0PAQH/BAQDAgbAMB8GA1UdIwQYMBaA&#xD;
+FIOIWp5ak4v91rEUyyndMRRUAk1UMA0GCSqGSIb3DQEBDAUAA4IBAQCo8Qu4/+Ao1WdOYmdi5G27&#xD;
+cK8552GMsel+jV5C6NFz9kzmm5iR8KKNKQHdlhyt+O+8C1eNgNZWuDPEmtduwNmrR2npa68//A6W&#xD;
+R3RRIFnScduHYtOGggAQhha3PI64+smWKDQwKsyGHoojFLHzVCzhPsoRdnhTM7ajK1o5FnSXMz65&#xD;
+afmyTli3zlVSiB47d86gjoQ+CUSwZPbbViA2dJoMgM+DhCO8A2uQz9fJ2vWuy+6ZsBBjTmQVfp+g&#xD;
+KpwB65Gu6zfGBaecVFM4i98FIAv+dUOcS1UU+qe4TfquBnIQbM+TDYqC3nF3QTmCQemwIqKj9ued&#xD;
+MnTpFQHBWb6A1EvN</X509Certificate><X509Certificate>MIIDxTCCAq2gAwIBAgIID33UeeYam/IwDQYJKoZIhvcNAQEMBQAwfzELMAkGA1UEBhMCWFgxDzAN&#xD;
+BgNVBAoTBk5vYm9keTEqMCgGA1UECxMhUGF5bWVudHMgUmVmZXJlbmNlIEltcGxlbWVudGF0aW9u&#xD;
+MTMwMQYDVQQDEypURVNULU9OTFktRE8tTk9ULVVTRS1JTi1QUk9EVUNUSU9OIFJvb3QgQ0EwHhcN&#xD;
+MjYwODE5MTYxMDUwWhcNMzYwODE2MTYxMDUwWjB/MQswCQYDVQQGEwJYWDEPMA0GA1UEChMGTm9i&#xD;
+b2R5MSowKAYDVQQLEyFQYXltZW50cyBSZWZlcmVuY2UgSW1wbGVtZW50YXRpb24xMzAxBgNVBAMT&#xD;
+KlRFU1QtT05MWS1ETy1OT1QtVVNFLUlOLVBST0RVQ1RJT04gUm9vdCBDQTCCASIwDQYJKoZIhvcN&#xD;
+AQEBBQADggEPADCCAQoCggEBALRR9Npyyb7Tstzk9uPnnW0S+Rp+uxBXcnTayLBauvhpLEUtSA+M&#xD;
+KbIupHEAFlMQ6lL4bX28S3WYSlufu7mb6fp/Qw7vOtUm/yaP6SvLZASsnyuaNIIaSIo8XBkiO12c&#xD;
+hv/YijS8fVQYydOCMzEWbnOWKmxbrbjiRvUzZloI8mCONqgsPEkvDi/fs0BD+CFlCiUJctu69X1c&#xD;
+NxyFleFAiywO9P+Dedxhv1LEpbAHnq0sUVgvKzFku1LhFXnNem+pntOS/vYwtZsW3V4YmYEDCTa5&#xD;
+I0DNf40RVCmae9stfxi0voYp5JScpofz2/UsX35hbTs13YCN5MJwBLRcBKt5gd0CAwEAAaNFMEMw&#xD;
+HQYDVR0OBBYEFIOIWp5ak4v91rEUyyndMRRUAk1UMA4GA1UdDwEB/wQEAwIBBjASBgNVHRMBAf8E&#xD;
+CDAGAQH/AgEAMA0GCSqGSIb3DQEBDAUAA4IBAQCsycEMfRmZssMLn3wQi8N57N8OITTVBLuOKtmL&#xD;
+4r3kIN1DL0R0PvVzbdlvK4+nrg4bqP/nEr/viJSCYKbn+4OlgStZYdBJhQzVX426XsdHyAxm7i9Y&#xD;
+/takSU1LisQwQYhlW3jFRS77CImZXOxtIcNSB9NRIarz8W64Bj9CZRD2I0VkV2YAFUH4KS3PqY8l&#xD;
+Vt1or4+ShK36YyEZWnkODad3SvccXCMVnpHLHDnyQ1EYeiGwtbvsYdDQ5sHVGBMNM4uP7fdCWzBH&#xD;
+h+zq/2sqGs0Ym77RBKOwm7pjjsan6qWvU8oIZ36vcY/Q7tAwTM5ljwDoVcnPc8hXIclQu/SXwHzi</X509Certificate></X509Data></KeyInfo></Signature></Envlp></SplmtryData></CstmrCdtTrfInitn>
+</Document>

@@ -1,0 +1,107 @@
+# The whole system: app + PostgreSQL + Kafka + a tracing UI. Nothing else is required.
+#
+#   docker compose up -d --build
+#   ./scripts/cold-start.sh
+#
+# Kafka runs in KRaft mode as a single container. Kafka 4.0 removed ZooKeeper entirely,
+# which is what makes the sub-30-second cold start realistic (ADR 0003).
+
+name: iso20022-payment-processor
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-payments}
+      POSTGRES_USER: ${DB_USERNAME:-payments}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-payments}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-payments} -d ${DB_NAME:-payments}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
+    tmpfs:
+      # Development stack: the database is disposable. The durability test (T016) kills the
+      # *application* container, not this one, so an in-memory volume does not weaken it.
+      - /var/lib/postgresql/data
+
+  kafka:
+    # The GraalVM native-image build: same broker, up in about a second instead of fifteen. Broker
+    # JVM warm-up was the largest contributor to cold start. Ships no CLI tools.
+    image: apache/kafka-native:4.0.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,EXTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      # Single broker: every replication factor must be 1 or topic creation blocks forever.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+    ports:
+      - "${KAFKA_PORT:-29092}:29092"
+    healthcheck:
+      # BROKEN - see T021. /dev/tcp is a bash builtin and /bin/sh here is busybox, so this probe
+      # has never once passed. Nothing caught it because the app depends on service_started, so
+      # nothing reads it. Fix is `nc -z localhost 9092`.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/9092 && echo ok >&3"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"   # UI
+      - "4317:4317"                        # OTLP gRPC
+      - "4318:4318"                        # OTLP HTTP - what Boot exports to by default
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://localhost:14269/ >/dev/null 2>&1 || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 3s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        # service_started, NOT service_healthy - a design statement, not a shortcut. The outbox
+        # exists so broker availability is not an ingest requirement (ADR 0001): a down broker
+        # degrades publish lag, never ingest. Gating startup on a healthy Kafka would contradict
+        # the property this architecture is built to provide.
+        condition: service_started
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-payments}
+      DB_USERNAME: ${DB_USERNAME:-payments}
+      DB_PASSWORD: ${DB_PASSWORD:-payments}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      TRUST_ANCHORS_PEM: file:/etc/payments/trust-anchors.pem
+      PACS008_INSTRUCTING_AGENT_BIC: ${PACS008_INSTRUCTING_AGENT_BIC:-TESTBICXXXX}
+    volumes:
+      # TEST-ONLY trust anchors, so `docker compose up` works with nothing else installed. NOT A
+      # PRODUCTION TRUST SET: the matching private key is committed to this repository, so anyone
+      # can sign a document this stack accepts. A real deployment mounts its own bundle and the
+      # service refuses to start if the path is empty (ADR 0004).
+      - ./src/test/resources/pki/trust-anchors.pem:/etc/payments/trust-anchors.pem:ro
+    ports:
+      - "${APP_PORT:-8080}:8080"

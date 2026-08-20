@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC
+    "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+    "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+
+<!--
+  Narrow suppressions only. A suppression without a reason is a hidden defect, so every
+  entry states why the rule does not apply rather than why it is inconvenient.
+-->
+<suppressions>
+
+  <!-- A @SpringBootApplication class is also a @Configuration bean, so Spring instantiates
+       it and it must keep an accessible constructor. HideUtilityClassConstructor sees only
+       "one static method, no instance state" and calls it a utility class. It is not one:
+       it is a framework entry point. Scoped to this single file, not the package. -->
+  <suppress checks="HideUtilityClassConstructor" files="PaymentProcessorApplication\.java$"/>
+
+  <!-- IllegalCatch exists to stop production code swallowing failures. These are test
+       fixtures that do the opposite: the JDK crypto and JAXP APIs throw eight or nine
+       distinct checked exceptions for one logical operation, and each helper translates the
+       lot into an IllegalStateException *with the cause attached*, which fails the test
+       loudly. Enumerating every checked type here would add noise without adding a single
+       thing a reviewer could act on. Scoped to the test support package only - production
+       code still may not catch Exception. -->
+  <suppress checks="IllegalCatch" files="[/\\]src[/\\]test[/\\].*[/\\]support[/\\].*\.java$"/>
+
+  <!-- The load simulation and the durability harness print their results to stdout, and that
+       output IS the deliverable - the numbers a human reads and pastes into the README. A logger
+       would be strictly worse: Gatling ships its own logback configuration with ROOT at WARN, so an
+       INFO line would simply not appear. The rule exists to stop PRODUCTION code writing to the
+       console, and it still does; these two are standalone harnesses that are never deployed. -->
+  <suppress checks="RegexpSinglelineJava"
+            files="[/\\]src[/\\]test[/\\].*[/\\](loadtest|durability)[/\\].*\.java$"/>
+
+</suppressions>

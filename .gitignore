@@ -1,0 +1,32 @@
+# Secrets. Only .env.example is committed, and it contains dummy values only.
+.env
+.env.*
+!.env.example
+*.pem
+!src/test/resources/pki/*.pem
+*.p12
+*.jks
+!src/test/resources/pki/*.p12
+
+# Build output
+target/
+
+# Maven wrapper: ignore everything except the properties file, which is what makes
+# ./mvnw work on a fresh clone. Without it the README's "Docker and curl, nothing else"
+# promise is false and CI has no Maven.
+.mvn/*
+!.mvn/wrapper/
+.mvn/wrapper/*
+!.mvn/wrapper/maven-wrapper.properties
+
+# Agent tooling
+.claude/
+
+# Tooling
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Load-test output
+loadtest/results/
