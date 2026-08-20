@@ -19,8 +19,9 @@ target/
 .mvn/wrapper/*
 !.mvn/wrapper/maven-wrapper.properties
 
-# Agent tooling
+# Agent tooling and the goal briefs it works from
 .claude/
+goals/
 
 # Tooling
 .idea/
