@@ -52,10 +52,12 @@ services:
     ports:
       - "${KAFKA_PORT:-29092}:29092"
     healthcheck:
-      # BROKEN - see T021. /dev/tcp is a bash builtin and /bin/sh here is busybox, so this probe
-      # has never once passed. Nothing caught it because the app depends on service_started, so
-      # nothing reads it. Fix is `nc -z localhost 9092`.
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/localhost/9092 && echo ok >&3"]
+      # nc, not the /dev/tcp bash builtin: /bin/sh here is busybox, which has no such device, so
+      # the builtin form failed every probe from container start - 3,836 consecutive times on one
+      # observed run - while the broker served traffic perfectly. Nothing caught it because the app
+      # depends on kafka with service_started, so nothing ever read the result. `scripts/cold-start.sh`
+      # now asserts every declared probe reaches healthy, which is what makes this checkable. T021.
+      test: ["CMD-SHELL", "nc -z localhost 9092"]
       interval: 2s
       timeout: 2s
       retries: 30

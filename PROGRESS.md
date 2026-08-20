@@ -877,3 +877,45 @@ deliverable the human consumes, so that is the human's call, not a silent one.
 
 Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 149 tests, 0 Checkstyle,
 0 SpotBugs, coverage checks met.
+
+## 2026-08-20 — T021: the Kafka healthcheck that had never passed
+
+**What was wrong.** The probe was `CMD-SHELL exec 3<>/dev/tcp/localhost/9092`. `/dev/tcp` is a bash
+builtin and `/bin/sh` in `apache/kafka-native:4.0.0` is busybox, which has no such device, so every
+probe failed from container start. Observed failing streak: **3,836** consecutive failures at a 2 s
+interval, while the broker served every request correctly. Now `nc -z localhost 9092`, with `nc`
+verified present at `/usr/bin/nc`. Preferred over invoking bash explicitly because it does not depend
+on which shell the base image ships.
+
+**Why nothing had caught it.** `app` depends on kafka with `condition: service_started`, never
+`service_healthy` - correct, and required by ADR 0001, because the outbox exists so that broker
+availability is not an ingest requirement. But it also means nothing ever reads that healthcheck, so
+a probe that always fails is indistinguishable from one that always passes. A sound architectural
+decision hid a broken instrument for the life of the project.
+
+**The fix that matters is the assertion, not the probe.** `scripts/cold-start.sh` grew
+`assert_healthchecks_pass`, which enumerates `docker compose config --services`, skips any container
+with no probe, and requires every remaining one to reach `healthy`, printing each status with its
+failing streak. Deliberately called *after* the cold-start budget check, so waiting on a slow
+dependency probe can never inflate the number the script exists to report. Proven both ways on the
+same command: exit 1 naming `kafka: starting (failing streak 25)` with the old probe, exit 0 with all
+four healthy after the fix. Without this the probe fix would be unverifiable and could rot again.
+
+**Honest limit on that guard:** nothing runs `cold-start.sh` automatically, so it only fires when a
+human runs it. That is T024.
+
+**A separate failure surfaced and is NOT fixed: the 30 s cold-start budget is missed.** The script
+now reports 41-46 s. Recorded as T023 rather than smoothed over, and the budget was not relaxed to
+make the run green. The evidence points at host degradation, not a regression - the numbers grew
+monotonically across the session (22 s, 34 s, 40 s, 41 s, 46 s) on an unchanged compose file, with
+`compose up` alone going from 11 s to 25 s, and a leaked host listener was found holding
+`[::1]:18080` straight through `docker compose down`, which made `localhost` resolve to a dead socket
+and every health poll time out until the port was abandoned. Two cores on Windows after a full day of
+builds and Testcontainers runs. But that is inference, not proof, so T023 says to re-measure on a
+clean host and states plainly that the budget is currently unmet. T021 cannot be the cause: kafka's
+probe is not on the startup path, precisely because of `service_started`.
+
+Files: `docker-compose.yml`, `scripts/cold-start.sh`, `TASKS.md`, `PROGRESS.md`,
+`.git-commit-msg.txt`.
+
+Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 149 tests, 0 Checkstyle, 0 SpotBugs, coverage met.

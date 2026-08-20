@@ -1,40 +1,32 @@
-feat: ISO 20022 pain.001 to pacs.008 payment processor
+fix(compose): make the Kafka healthcheck actually run, and assert it does
 
-Ingests signed ISO 20022 pain.001 payment initiations, validates and
-authenticates them, persists them exactly once, and emits one pacs.008
-credit-transfer event per PmtInf block over Kafka.
+The probe was `exec 3<>/dev/tcp/localhost/9092`. /dev/tcp is a bash builtin
+and /bin/sh in apache/kafka-native is busybox, which has no such device, so
+every probe had failed since container start - an observed failing streak of
+3,836 at a 2s interval, while the broker served every request correctly. It is
+now `nc -z localhost 9092`; nc is present at /usr/bin/nc.
 
-The design turns on one constraint: a database commit and a broker publish
-cannot be made atomic. A transactional outbox moves the crash window somewhere
-harmless - the instruction and its outbox rows commit together and nothing
-publishes inside that transaction, then a separate relay claims rows with
-SELECT ... FOR UPDATE SKIP LOCKED and publishes them. Delivery is therefore
-at-least-once and events are unordered; both are stated rather than hidden, and
-consumers deduplicate on (msg_id, pmt_inf_id).
+Nothing had caught this because the app depends on kafka with service_started
+rather than service_healthy. That is correct and ADR 0001 requires it - the
+outbox exists so broker availability is not an ingest requirement - but it also
+means nothing ever read the probe, so one that always fails looked exactly like
+one that always passes.
 
-Ingest is a fixed pipeline: digest the raw bytes, one hardened parse, XSD
-validation, signature verification, trust validation, bind, map. Each step
-consumes the output of the last, so the cheap checks run before the expensive
-ones and one DOM is shared by validation, verification and binding - there is no
-window in which the tree that was verified differs from the tree that was bound.
+So the probe fix alone would be unverifiable. scripts/cold-start.sh now asserts
+that every container declaring a healthcheck reaches healthy, printing each
+status with its failing streak, and fails if any never does. It runs after the
+cold-start budget check so a slow dependency probe cannot inflate the number the
+script reports. Proven both ways on the same command: exit 1 naming
+"kafka: starting (failing streak 25)" before, exit 0 with all four healthy after.
 
-- Java 21, Spring Boot 3.5, virtual threads, bounded admission control
-- Flyway owns the schema; ddl-auto=validate in every profile
-- RFC 9457 problem documents for every error, ten distinct problem types
-- Enveloped XMLDSig in SplmtryData/Envlp, PKIX trust from a mounted PEM bundle
-- Structured ECS logging, Micrometer metrics, OTLP tracing across the broker
-- 149 tests against real PostgreSQL and real Kafka via Testcontainers; H2 is
-  used nowhere. Spotless, Checkstyle, SpotBugs, JaCoCo at 80% minimum.
+The app still depends on kafka with service_started. The point is a truthful
+probe, not a startup gate.
 
-Two published targets are not met, and the measured numbers stand as they came
-out rather than being restated to match: 500 req/s against 133 req/s measured on
-a 2-core host shared five ways, and a 2 s p99 publish lag against 30.2 s. The
-README says why for both.
+Not fixed here, and recorded as T023: that script now reports a 41-46s cold start
+against its own 30s budget, so it fails on the budget rather than on health. The
+budget was deliberately not relaxed. Evidence points at host degradation over a
+long session rather than a regression, and T021 cannot be the cause because
+kafka's probe is not on the startup path - but that is inference, so T023 says to
+re-measure on a clean host and the budget stands as unmet.
 
-Documentation: docs/ARCHITECTURE.md, seven ADRs with their rejected
-alternatives, docs/THREAT_MODEL.md with accepted residual risks. Certificate
-revocation checking is the largest known gap and ADR 0004 records the reasoning.
-
-The shipped XSDs come from third-party mirrors because iso20022.org was
-unreachable from the build environment; src/main/resources/xsd/NOTICE.md records
-the URLs and digests and what must be verified before production use.
+Refs: T021

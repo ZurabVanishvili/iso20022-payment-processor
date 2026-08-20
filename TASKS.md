@@ -202,7 +202,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: the chunked case (no `Content-Length`) keeps its current bounded-read behaviour and its
       existing 10 MB test
 
-- [ ] T021 (deps: T002) Fix the Kafka healthcheck, which has never passed
+- [x] T021 (deps: T002) Fix the Kafka healthcheck, which has never passed
       Found while exercising a broker outage by hand. The healthcheck is
       `CMD-SHELL exec 3<>/dev/tcp/localhost/9092`, but `/dev/tcp` is a bash builtin and `/bin/sh` in
       `apache/kafka-native:4.0.0` is busybox, which has no such device. Every probe since container
@@ -216,11 +216,15 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       returns 0, and `nc -z localhost 9092` returns 0 with `nc` present at `/usr/bin/nc`. Prefer `nc`:
       it does not depend on which shell the base image ships.
       AC: `docker compose up -d` followed by a wait loop shows kafka reaching `healthy`, and
-      `docker inspect` reports a failing streak of 0
+      `docker inspect` reports a failing streak of 0 — met: `kafka healthy failingStreak=0`, against
+      3,836 before the change. Probe is now `nc -z localhost 9092`; `nc` verified at `/usr/bin/nc`
       AC: `scripts/cold-start.sh` asserts that every container with a healthcheck actually reaches
-      healthy, so a probe that never passes fails the script instead of being cosmetic
+      healthy, so a probe that never passes fails the script instead of being cosmetic — met:
+      `assert_healthchecks_pass` enumerates `docker compose config --services`, skips any without a
+      probe, and reports each status with its failing streak. Proven both ways: exit 1 naming
+      `kafka: starting (failing streak 25)` before the fix, exit 0 with all four healthy after
       AC: the `app` service still depends on kafka with `service_started`, not `service_healthy` —
-      the point is a truthful probe, not a startup gate
+      the point is a truthful probe, not a startup gate — met, unchanged and re-verified
 
 - [ ] T022 (deps: T019) Make the relay throughput ratio test robust to a loaded host, or scope it
       `RelayThroughputTest.aBatchPublishesAtLeastThreeTimesFasterThanAwaitingEachSendInTurn` times a
@@ -241,3 +245,32 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: whichever route, running the five-class contention command above 5 times in a row is green
       AC: a regression to awaiting each send in turn still fails the test - proven by reverting
       `OutboxPublisher` locally and watching it go red
+
+- [ ] T023 (deps: T002) Re-measure cold start on an unloaded host; the 30 s budget is currently missed
+      `scripts/cold-start.sh` reports **41-46 s** against its 30 s budget, so the script now fails on
+      the budget check rather than on anything to do with T021. The README records 27 s, measured
+      earlier, and this session's own first run measured 22 s.
+      The numbers degraded monotonically across the session as the host accumulated load - 22 s, then
+      34 s app boot, then 40 s, 41 s, 46 s - and `compose up` alone grew from 11 s to 25 s on the same
+      unchanged compose file. A leaked host listener was also found squatting port 18080 after
+      repeated down/up cycles (PID held `[::1]:18080` through `docker compose down`, so `localhost`
+      resolved to a dead socket and every poll timed out). That all points at Docker Desktop state on
+      a 2-core Windows host rather than a regression, but it is **not proven**, and the honest position
+      is that the 30 s budget is currently unmet.
+      Nothing in T021 is on the startup path: `app` depends on kafka with `service_started`, so kafka's
+      probe cannot affect boot time either way.
+      AC: cold start is measured on a freshly restarted Docker with no prior containers this session,
+      three consecutive runs, and each number recorded
+      AC: if the median exceeds 30 s, either the budget in `ARCHITECTURE.md` §7 is restated **with the
+      measurement that justifies it** or the start-up cost is reduced - not the script relaxed
+      AC: `README.md`'s cold-start figure matches the re-measured number
+
+- [ ] T024 (deps: T001) Move the CI workflow to `.github/workflows/` so it actually runs
+      `docs/ci/github-actions-verify.yml` was written there because the agent's own settings deny
+      `Edit(./.github/workflows/**)`; the repo has no `.github/` directory, so T001's CI acceptance
+      criterion is still unmet and no push is gated. Now that the repo is on GitHub this is a rename.
+      AC: `git mv docs/ci/github-actions-verify.yml .github/workflows/verify.yml`, pushed, and the
+      Actions tab shows a green run of `./mvnw -B clean verify` on that commit
+      AC: the workflow also runs `scripts/cold-start.sh`, or states in a comment why it does not -
+      otherwise T021's regression guard is never executed by anything
+      AC: `README.md` carries the status badge, so the claim is visible rather than asserted

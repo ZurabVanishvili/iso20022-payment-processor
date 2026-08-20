@@ -30,6 +30,44 @@ docker compose down --remove-orphans >/dev/null 2>&1 || true
 echo "Ensuring images are present (not counted)..."
 docker compose pull --quiet >/dev/null 2>&1 || true
 
+# Every container that declares a healthcheck must actually reach healthy. A probe that can
+# never pass is worse than no probe: it reports a working component as broken forever, and then
+# nobody believes any of them. The kafka probe used a bash builtin under busybox and had failed
+# 3,836 consecutive times while the broker served traffic perfectly - invisible because the app
+# depends on kafka with service_started, so nothing ever read it (T021).
+assert_healthchecks_pass() {
+    local deadline=$(( $(date +%s) + ${HEALTHCHECK_DEADLINE_SECONDS:-60} ))
+
+    while :; do
+        local failed=0 report=""
+        for service in $(docker compose config --services); do
+            local cid status streak
+            cid=$(docker compose ps -q "$service" 2>/dev/null) || true
+            [[ -n "$cid" ]] || continue
+
+            status=$(docker inspect \
+                --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' \
+                "$cid" 2>/dev/null || echo none)
+            [[ "$status" == "none" ]] && continue
+
+            streak=$(docker inspect --format '{{.State.Health.FailingStreak}}' "$cid" 2>/dev/null || echo '?')
+            report+="  ${service}: ${status} (failing streak ${streak})"$'\n'
+            [[ "$status" == "healthy" ]] || failed=1
+        done
+
+        if (( failed == 0 )); then
+            printf 'HEALTHCHECKS: every declared probe reports healthy\n%s' "$report"
+            return 0
+        fi
+
+        if (( $(date +%s) >= deadline )); then
+            printf 'FAIL: a declared healthcheck never reached healthy\n%s' "$report" >&2
+            return 1
+        fi
+        sleep 2
+    done
+}
+
 start=$(date +%s)
 docker compose up -d >/dev/null
 echo "compose up returned after $(( $(date +%s) - start ))s; polling ${URL}"
@@ -43,6 +81,9 @@ while true; do
             echo "FAIL: exceeded the ${BUDGET_SECONDS}s cold-start budget" >&2
             exit 1
         fi
+        # Deliberately after the budget check, so waiting on a slow dependency probe can never
+        # inflate the cold-start number this script exists to report.
+        assert_healthchecks_pass || exit 1
         exit 0
     fi
 
