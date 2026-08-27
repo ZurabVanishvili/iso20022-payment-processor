@@ -1,32 +1,45 @@
-fix(compose): make the Kafka healthcheck actually run, and assert it does
+ci: activate the Maven verification workflow
 
-The probe was `exec 3<>/dev/tcp/localhost/9092`. /dev/tcp is a bash builtin
-and /bin/sh in apache/kafka-native is busybox, which has no such device, so
-every probe had failed since container start - an observed failing streak of
-3,836 at a 2s interval, while the broker served every request correctly. It is
-now `nc -z localhost 9092`; nc is present at /usr/bin/nc.
+The repository had docs/ci/github-actions-verify.yml, which read as CI and
+was not: nothing gated a push and the Actions tab was empty, so T001's CI
+acceptance criterion had never been met. That file lived under docs/ because
+the agent's own settings denied writes to .github/workflows/**. The human
+author lifted that rule for this change; the file is now where GitHub reads it,
+and the proposed one is deleted rather than left beside it - two workflow files
+where only one runs is the confusion this replaces.
 
-Nothing had caught this because the app depends on kafka with service_started
-rather than service_healthy. That is correct and ADR 0001 requires it - the
-outbox exists so broker availability is not an ingest requirement - but it also
-means nothing ever read the probe, so one that always fails looked exactly like
-one that always passes.
+Not a rename. Three jobs:
 
-So the probe fix alone would be unverifiable. scripts/cold-start.sh now asserts
-that every container declaring a healthcheck reaches healthy, printing each
-status with its failing streak, and fails if any never does. It runs after the
-cold-start budget check so a slow dependency probe cannot inflate the number the
-script reports. Proven both ways on the same command: exit 1 naming
-"kafka: starting (failing streak 25)" before, exit 0 with all four healthy after.
+  verify      ./mvnw -B clean verify on JDK 21 with the committed wrapper,
+              plus the JaCoCo report as an artefact. Validated locally:
+              152 tests, 0 failures.
+  readme      scripts/verify-readme.sh, which brings the compose stack up and
+              executes every fenced command in README.md. This is also what
+              runs cold-start.sh's healthcheck assertion in CI - without it,
+              T021's regression guard is never executed by anything.
+              Verified end to end: exit 0, all four containers healthy, the
+              POST returning 202 with the documented Location and the GET the
+              documented body.
+  durability  the docker kill suite, on workflow_dispatch only.
 
-The app still depends on kafka with service_started. The point is a truthful
-probe, not a startup gate.
+Two deliberate choices, both with the reasoning in a comment next to them.
 
-Not fixed here, and recorded as T023: that script now reports a 41-46s cold start
-against its own 30s budget, so it fails on the budget rather than on health. The
-budget was deliberately not relaxed. Evidence points at host degradation over a
-long session rather than a regression, and T021 cannot be the cause because
-kafka's probe is not on the startup path - but that is inference, so T023 says to
-re-measure on a clean host and the budget stands as unmet.
+HEALTH_BUDGET_SECONDS is overridden in the readme job. The 30 s cold-start
+budget is a claim about a developer machine with dedicated cores; a shared
+2-vCPU hosted runner that has just built the application image can neither
+confirm nor falsify it, so gating on it would produce a red build that says
+nothing about the code. CI asserts the part that is machine-independent - the
+stack comes up and every container declaring a healthcheck reaches healthy -
+and leaves the number to the local measurement in T023. The script's own
+default is untouched.
 
-Refs: T021
+Durability is not on push. The test drives sustained signed ingest for 8 s and
+asserts it acknowledged more than 20 instructions before the kill, so its
+result depends on how much CPU the runner had. Gating every commit on it would
+eventually produce a red badge caused by a busy runner rather than by a
+regression, and a badge nobody trusts is worse than no badge.
+
+The README badge points at this workflow. It stays grey until the first push,
+which is the one acceptance criterion in T024 that only the author can meet.
+
+Refs: T024, T001

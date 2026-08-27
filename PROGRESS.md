@@ -919,3 +919,296 @@ Files: `docker-compose.yml`, `scripts/cold-start.sh`, `TASKS.md`, `PROGRESS.md`,
 `.git-commit-msg.txt`.
 
 Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 149 tests, 0 Checkstyle, 0 SpotBugs, coverage met.
+
+## 2026-08-27 — reviewer-facing pass: audit, CI, docs, and two gaps the docs had promised
+
+**Command:** repository audit for review by recruiters, engineering managers and senior Java/Spring
+engineers, then act on it.
+**Gate result:** see the end of this entry.
+
+### Baseline first
+
+`./mvnw -B verify` was run **before** anything was touched: BUILD SUCCESS, 149 tests, Checkstyle 0,
+SpotBugs 0, JaCoCo 89 % line coverage against the 80 % floor, 3:19 min. That matters because T022
+records `RelayThroughputTest` inverting on 1 run in 4 under host contention, and without a baseline a
+red build afterwards could not be attributed.
+
+### The audit found two things the documentation promised and the code did not do
+
+**1. `503 storage-unavailable` did not exist.** `ARCHITECTURE.md` §6 has always said a database
+failure at ingest answers `503 urn:...:storage-unavailable`. `ProblemType.STORAGE_UNAVAILABLE` was
+defined and **referenced by nothing**: a real outage fell through to Spring's default error handling
+and the caller got a bare `500` with a different body shape. Not cosmetic — a `500` tells a client its
+request may have been applied, so a careful client stops; a `503` with `Retry-After` tells it to retry,
+which is free here because `MsgId` makes the retry idempotent.
+
+Fixed narrowly. `TransientDataAccessException`, `RecoverableDataAccessException`,
+`DataAccessResourceFailureException`, `CannotCreateTransactionException` and
+`TransactionSystemException` map to `503`; a `DataIntegrityViolationException` or bad SQL deliberately
+does **not**, because that is a defect in this service and dressing it up as "storage unavailable"
+sends an operator to look at PostgreSQL and hides the bug for as long as that takes. New
+`payments.ingest.storage_unavailable` counter, asserted by `ObservabilityTest`.
+
+`StorageUnavailableTest` drives a real request through the entire pipeline against a genuinely
+unavailable store. Two approaches were tried and rejected on the way: stopping the shared PostgreSQL
+container takes every other class in the fork down with it, and `HikariPoolMXBean.suspendPool()`
+**blocks** acquisition indefinitely rather than failing it — the request never returned and the run had
+to be killed after 15 minutes. Closing the pool fails immediately and deterministically; the tests are
+ordered and the post-outage assertions go through `DriverManager`, because the pool they would
+otherwise use no longer exists.
+
+**2. The publish-then-mark crash window was untested.** ADR 0001, `ARCHITECTURE.md` §4.3 and the README
+all state that a crash between the broker acknowledging and the marking commit republishes the event,
+and that this is why delivery is at-least-once and why consumers must deduplicate. It is the single
+load-bearing claim in the reliability model and nothing checked it.
+
+`CrashBetweenPublishAndMarkTest` drives `publishBatch()` inside an outer transaction that is then
+rolled back. That is not an approximation of a SIGKILL — it is exactly what a SIGKILL costs the
+publisher: its uncommitted work. The record has already reached a real broker by then and no rollback
+can recall it, which is the asymmetry the whole argument rests on. It asserts the row is still
+`PENDING` with `attempts` still 0 (a crash is not a delivery failure and must not spend the retry
+budget), then that the next poll republishes and the consumer sees two records with the same
+`(msg_id, pmt_inf_id)` and byte-identical payloads.
+
+### A real defect found by running the README against a cold stack — documented, not fixed
+
+The README claimed "ask again a second later and status is `PUBLISHED`". Against a freshly started
+compose stack the first event took **46 seconds**:
+
+```
+14:12:07.447  outbox rows committed (created_at)
+14:12:08.798  AdminClientConfig logged on thread scheduling-1   <- inside publishBatch()
+14:12:37.097  "Instantiated an idempotent producer"
+14:12:37.931  Hikari: "Apparent connection leak detected" ... at OutboxRelay.poll
+14:12:53.475  rows marked SENT (sent_at)
+```
+
+Spring Kafka creates the producer lazily and, with `observation-enabled: true`, the first
+`KafkaTemplate.send()` resolves the cluster id through an `AdminClient`. Both happen **inside the
+relay's claim transaction**, so one database connection was held for 46 s — long enough to trip
+Hikari's 30 s leak detector, whose stack trace is what identified it.
+
+**None of the three documented bounds covers this**, for three different reasons: `batchBudget()` is
+checked *between* sends, `delivery.timeout.ms` only starts once the record is in the accumulator, and a
+JDBC transaction timeout is applied to *statements*, so 46 s spent not issuing one is never noticed.
+`max.block.ms` — the property that would bound it — sits at its 60 s default and is the one
+relationship in this design that is not asserted against the transaction timeout.
+
+**Deliberately not fixed.** A start-up warm-up that blocks on broker metadata would add a minute to
+every test context that has no Kafka container, and getting that wrong is worse than the bug. Recorded
+with its measurement in ADR 0008 and `docs/performance.md`, and filed as T025 (warm the client) and
+T026 (assert `max.block.ms`). The README no longer promises "a second later".
+
+### ADR 0008 — the transaction held across the publish
+
+The question asked was whether holding a database transaction across the Kafka acknowledgement is
+intentional and sufficiently bounded. The answer is: intentional, bounded five ways in steady state,
+and **not** bounded on the first poll. ADR 0008 sets out the current model, its advantages, its risks
+with the measurement above, the in-flight-lease alternative, and why the alternative is not taken here
+— it trades a row lock, released by the database at the exact moment the process stops existing, for a
+lease timeout that becomes a correctness parameter, and it does not change the guarantee. It would also
+invalidate every assertion in `OutboxConcurrencyTest`, `DeadLetterTest` and
+`CrashBetweenPublishAndMarkTest`, so it would arrive with *new* tests rather than with proof the old
+behaviour was preserved.
+
+One point worth stating that was previously implicit: `@Scheduled` is single-threaded by default, so
+the relay's maximum draw is **one** connection per instance against a pool of 20. "Batch of 100 held
+across an ACK" reads like pool exhaustion until that is said.
+
+### CI is now real
+
+`.github/workflows/verify.yml`, written after the human author lifted the
+`Edit(./.github/workflows/**)` deny rule in `.claude/settings.json` — asked first, because that rule
+was the reason the workflow lived in `docs/ci/` at all. Three jobs: `verify`
+(`./mvnw -B clean verify` plus the JaCoCo artefact), `readme` (`scripts/verify-readme.sh`, which brings
+the compose stack up and executes every fenced command in `README.md`, and is therefore what runs
+`cold-start.sh`'s healthcheck assertion in CI), and `durability` on `workflow_dispatch` only.
+`docs/ci/github-actions-verify.yml` deleted; it is superseded, and two workflow files where only one
+runs is exactly the confusion this replaces.
+
+`HEALTH_BUDGET_SECONDS` is overridden in the `readme` job with the reason in a comment: a shared 2-vCPU
+runner that has just built the image can neither confirm nor falsify a 30 s budget, so CI asserts the
+machine-independent part — the stack comes up and every declared probe reaches healthy, which is T021's
+regression guard — and leaves the number to the local measurement. **The script's own default is
+untouched.**
+
+### T023 — cold start re-measured
+
+40 s, 31 s, 33 s. **Median 33 s against the 30 s budget: still missed, by ~10 %** rather than the
+41–46 s previously recorded. All four healthchecks green with failing streak 0 on every run. Docker was
+not freshly restarted and five unrelated containers were running, so this is not the clean-host
+measurement T023 asked for, and that is said rather than glossed. The §7 entry now carries the
+measurement and **keeps the 30 s number**: the spread across sessions on one unchanged compose file
+(22 s to 46 s) says the machine is the variable, and restating a target to match the machine that
+missed it is the move this repository has consistently refused.
+
+### Documentation restructured for a reviewer, not for the author
+
+The README opened with `docker compose up` and reached the architecture at line 111. It now leads with
+the problem, an architecture diagram with the three transaction boundaries drawn as subgraphs, the
+request lifecycle, the reliability model, the security model, concurrency, the test matrix and the
+performance summary — and only then how to run it. The load-test forensics were not deleted, they moved
+to `docs/performance.md` where they can be as long as they deserve to be.
+
+New: `docs/adr/README.md` (every ADR in one sentence, plus a note on what "the brief" was, since five
+ADRs argue against a document that is deliberately not published), `docs/testing.md` (a claim-to-test
+map: every property the README asserts next to the test that fails if it stops being true, plus the
+known gaps), and `docs/performance.md`.
+
+`ARCHITECTURE.md` and `THREAT_MODEL.md` were **not** renamed to `architecture.md` / `security.md`.
+Case-only renames are hostile on Windows, `git mv` is off-limits here, and README, ADRs and source
+javadoc all cite the current paths. They are mapped by role in the README's repository map instead — a
+filename that does not match a suggestion is a smaller problem than two documents claiming the same
+subject.
+
+The pom comment claiming "JPA carries the entity/read model" was false: there is no `@Entity` in this
+repository. Corrected to say what is actually true, including that `ddl-auto=validate` with no entities
+guards nothing. Whether to drop to `spring-boot-starter-jdbc` is T027 and not a commit, because
+`CLAUDE.md` §3 mandates that setting and `ApplicationBootstrapTest` asserts it: changing a test in
+order to make a refactor pass is the clearest possible signal to stop and ask.
+
+### Not done, and why
+
+- **T020** (`Expect: 100-continue`) and **T022** (host-sensitive throughput ratio) — pre-existing, out
+  of scope for a documentation-and-verification pass, still open.
+- **T028** — a catch-all problem document so "no bare 500s" holds for *unforeseen* exceptions too. Not
+  bundled with the `503` work: a catch-all `@ExceptionHandler(Exception)` in this advice can reorder
+  Spring MVC's own `415`/`405` handling, and turning three correct responses into one wrong one is a
+  bigger regression than the defect.
+- **The `if (metrics != null)` null-checks in `OutboxPublisher`** — test convenience leaking into
+  production code, removable with a `SimpleMeterRegistry` in `DeadLetterTest`. Left alone; noted.
+
+### T022 — closed, by the route its own acceptance criteria named
+
+The gate went red twice while finishing this pass, both times in `RelayThroughputTest`, each time on a
+*different* wall-clock assertion:
+
+- run 1: `aBatchStillRespectsTheBudgetDerivedFromTheTransactionTimeout` abandoned 80 of 200 records;
+- run 2: `aBatchPublishesAtLeastThreeTimesFasterThanAwaitingEachSendInTurn` measured a 1.8x ratio
+  (26.6 ev/s sequential against 47.6 ev/s pipelined) against a 3x floor.
+
+Nothing about the relay had changed. The five new tests added here put two more Spring contexts in the
+same fork, and on two cores that was enough to tip an already-marginal class over — which is T022
+exactly, extended to a second method.
+
+Route (b) from T022's own acceptance criteria: both carry `@Tag("timing")`, Surefire excludes that tag,
+and `./mvnw -B test -Ptiming` runs them deliberately. **Neither threshold was lowered** — route (a)'s
+own text forbids it, and under `-Ptiming` on a quiet machine the same code measured **29.8x**
+(14.1 ev/s sequential against 421.1 ev/s pipelined), which is what the assertion was written for.
+
+**The regression they guard is still guarded, by the better assertion, and that was proven rather than
+argued.** `theProducerActuallyBatchesBecauseSendsAreIssuedBeforeBeingAwaited` stays in the gate and
+reads the producer's own `records-per-request-avg`. `OutboxPublisher` was reverted locally to
+`send(...).join()` per row; the test reported `records-per-request-avg was 1.00` and failed. Restored
+immediately — `git diff` on that file is empty.
+
+Two things fell out of doing this that are worth more than the fix:
+
+1. **The excluded test was the only thing warming the Kafka producer.** Removing it from the run made
+   the mechanism test inherit the first-send cost from ADR 0008 and spend its batch budget: 102 of 200
+   published. An inter-test dependency nobody had noticed, and a second sighting of T025 in the wild.
+   The warm-up now lives in `@BeforeEach`.
+2. **That mechanism test asserted `published == 200`**, which quietly requires the batch to finish
+   inside a 10.5 s budget — a wall-clock requirement smuggled into a mechanism assertion. It now seeds
+   50: enough to demonstrate batching, not enough to require a fast host. `records-per-request-avg > 1.5`
+   is unchanged.
+
+### The README was executed, but `verify-readme.sh` was not completed — and why
+
+Every command in the new README was run by hand against a real stack on 2026-08-27 and produced what
+the README says it produces: `docker compose up -d --build --wait` returned 0 with all four containers
+healthy, the POST returned `202` with `Location: /v1/payments/instructions/DEMO-0001` and a correlation
+id, the GET returned the documented body, and a resubmission of the same bytes returned `202` again
+with one row in `payment_instruction`.
+
+**`scripts/verify-readme.sh`, which chains all of them, then passed on the third attempt** — after
+restarting Docker Desktop, and with no change to the repository. `README verification passed
+(APP_PORT=18080, DB_PORT=55432)`, exit 0, all four containers healthy. That closes the last unproven
+claim about the new `readme` CI job, which runs exactly this script.
+
+The first two attempts had both failed at `docker compose up --wait` with
+`container ...-app-1 is unhealthy`, and the difference between those runs and the passing one is the
+host and nothing else.
+
+The cause is the host, and the evidence is not ambiguous. By the end of the session the application
+container had been up nine minutes having emitted **exactly one log line** — a CDS warning — and no
+Spring output whatsoever, on a 2-CPU / 7 GB Docker VM running nine containers. At the same moment two
+*unrelated* containers that had been healthy for three days, `healo-copy-db` and `tms-rabbitmq`, had
+gone unhealthy. The Docker VM had degraded, which is precisely what T023 records happening across a
+long session on this machine.
+
+A 90 s `start-period` on the application's HEALTHCHECK was tried and **reverted**, and the reversion
+turned out to be right for a reason better than caution: on the healthy host the app reached `healthy`
+on the **unchanged 10 s** start-period. The health window was never the problem, so a Dockerfile
+change justifying itself by that window would have been a plausible-sounding fiction shipped into a
+portfolio repository. T032, now closed.
+
+### Gate result — and it is not a clean "green"
+
+| Run | Result |
+|---|---|
+| Baseline, before any change | **BUILD SUCCESS** — 149 tests, 0 failures, Checkstyle 0, SpotBugs 0, coverage met, 3:19 |
+| After the `503` work and the two new test classes | **FAILURE** — 154 tests, 1 failure: `RelayThroughputTest.aBatchStillRespectsTheBudgetDerivedFromTheTransactionTimeout`, 80 of 200 abandoned |
+| Re-run, unchanged | **FAILURE** — 154 tests, 1 failure: `RelayThroughputTest.aBatchPublishesAtLeastThreeTimesFasterThanAwaitingEachSendInTurn`, 1.8x against a 3x floor |
+| After tagging both `timing` out of the gate | **FAILURE** — 152 tests, **0 test failures**; Spotless rejected a hand-formatted `log.info` |
+| After `spotless:apply` | **BUILD SUCCESS** — **152 tests, 0 failures**, Spotless 73/73 clean, 0 Checkstyle, 0 SpotBugs, coverage met (89 % line, 998/1,123), 4:49 |
+| Two further runs, after only prose edits | **FAILURE** — 152 tests, **0 failures, 126 errors**, every one a `NoClassDefFoundError` cascading from one root cause: `ContainerLaunchException: Timed out waiting for log output matching '.*database system is ready to accept connections.*'`. Testcontainers could not start `postgres:16-alpine` at all |
+| **After restarting Docker Desktop and its WSL VM** | ✅ **BUILD SUCCESS — 152 tests, 0 failures, 0 errors**, Spotless 73/73, 0 Checkstyle, 0 SpotBugs, coverage met (89 % line, 998/1,123), **3:12** |
+
+**The last two runs are the host, and the distinction matters.** Zero failures and 126 errors from a single
+container that never started is not a test result; it is the absence of one. The identical Java, `pom.xml`
+and configuration produced 152/152 green two runs earlier — everything changed in between was prose in
+`TASKS.md`, `PROGRESS.md`, `.git-commit-msg.txt`, two sentences in `README.md` and `docs/testing.md`, and
+a revert of `Dockerfile` back to `HEAD`. Nothing a test reads except `README.md`, which only
+`ReadmeExampleTest` greps.
+
+The same Docker VM had by then also failed to boot the application container (nine minutes, one log line)
+and had flipped two unrelated three-day-old containers to unhealthy. 2 CPUs, 7 GB, nine containers.
+
+Since `ReadmeExampleTest` could not run, its three text assertions were replicated outside the JVM and
+all pass: the README references `src/test/resources/fixtures/pain001/signed-example.xml`, that file exists
+and carries exactly one namespace-qualified `ds:Signature`; the README contains `Publish-lag p99` and
+names `payments.outbox.publish_lag`; and all **13** rows of its error table name a problem type the code
+actually defines, against 13 defined in `ProblemType`. That is evidence, not a substitute for the test.
+
+**Confirmed by restarting Docker Desktop and its WSL VM.** The identical source tree went from 126
+container-start errors to a clean pass in 3:12 — against 5:49 and 7:21 on the sick VM. Nothing in the
+repository was changed to achieve that, which is what makes the host diagnosis conclusive rather than
+merely plausible. The `tms-*` containers returned on their own (`unless-stopped`); `healo-copy-db-1`
+has a `no` policy and was restarted by hand.
+
+**The gate is green on this tree: `./mvnw -B verify` → BUILD SUCCESS, 152 tests, 0 failures.**
+
+### Proposed commit sequence
+
+`.git-commit-msg.txt` holds the first message. The rest follow in this order, because the README badge
+must not point at a workflow that does not yet exist:
+
+1. `ci: activate the Maven verification workflow`
+   — `.github/workflows/verify.yml`, delete `docs/ci/github-actions-verify.yml`
+1b. `test(outbox): tag the two wall-clock relay assertions out of the default gate`
+   — `RelayThroughputTest`, `pom.xml` (`excludedGroups` + `-Ptiming`). Best committed early: the gate
+   is red without it on a contended host, and every later commit is verified against it.
+2. `fix(api): answer a database outage with 503, not a bare 500`
+   — `ApiExceptionHandler`, `PaymentMetrics`, `StorageUnavailableTest`, `ObservabilityTest`,
+   `ARCHITECTURE.md` §6
+3. `test(outbox): cover the crash between the broker ack and the marking commit`
+   — `CrashBetweenPublishAndMarkTest`
+4. `docs(adr): record why the relay holds its transaction across the publish`
+   — `docs/adr/0008-*.md`, `ARCHITECTURE.md` §4.2, `pom.xml` comment
+5. `docs: restructure the README around the system and its guarantees`
+   — `README.md`, `docs/adr/README.md`, `docs/testing.md`, `docs/performance.md`, `ARCHITECTURE.md` §7
+6. `chore: record the audit outcomes in TASKS.md and PROGRESS.md`
+   — `TASKS.md`, `PROGRESS.md`
+
+### Files
+
+`.github/workflows/verify.yml` (new), `docs/ci/github-actions-verify.yml` (deleted),
+`docs/adr/README.md` (new), `docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md` (new),
+`docs/testing.md` (new), `docs/performance.md` (new), `README.md`, `docs/ARCHITECTURE.md`, `pom.xml`,
+`src/main/java/dev/payments/iso20022/api/ApiExceptionHandler.java`,
+`src/main/java/dev/payments/iso20022/observability/PaymentMetrics.java`,
+`src/test/java/dev/payments/iso20022/api/StorageUnavailableTest.java` (new),
+`src/test/java/dev/payments/iso20022/outbox/CrashBetweenPublishAndMarkTest.java` (new),
+`src/test/java/dev/payments/iso20022/observability/ObservabilityTest.java`, `TASKS.md`, `PROGRESS.md`,
+`.git-commit-msg.txt`.
