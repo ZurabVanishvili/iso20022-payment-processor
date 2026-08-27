@@ -205,6 +205,7 @@ class ObservabilityTest extends KafkaIntegrationTest {
                 .contains("payments_ingest_rejected_total")
                 .contains("payments_ingest_unmappable_total")
                 .contains("payments_ingest_signature_rejected_total")
+                .contains("payments_ingest_storage_unavailable_total")
                 .contains("payments_outbox_published_total")
                 .contains("payments_outbox_failed_total")
                 .contains("payments_outbox_dead_lettered_total")

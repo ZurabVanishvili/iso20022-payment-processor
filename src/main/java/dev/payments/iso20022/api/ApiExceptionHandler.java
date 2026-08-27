@@ -14,9 +14,14 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -119,6 +124,46 @@ public class ApiExceptionHandler {
                 .reduce((a, b) -> a + "; " + b)
                 .orElse(ProblemType.INVALID_REQUEST.title());
         return problem(ProblemType.INVALID_REQUEST, detail);
+    }
+
+    /**
+     * The database could not be reached, or the transaction could not be started or committed.
+     *
+     * <p>{@code ARCHITECTURE.md} §6 has always said this answers {@code 503}
+     * {@code urn:...:storage-unavailable}, and until this handler existed it did not: the exception
+     * fell through to Spring's default error handling and the caller got a bare {@code 500}. The
+     * distinction is not cosmetic. A {@code 500} tells a client its request may have been applied;
+     * a {@code 503} with {@code Retry-After} tells it to try again, which is free here because
+     * {@code MsgId} makes the retry idempotent (ADR 0002). <strong>No {@code 202} is ever returned
+     * for an instruction that did not commit</strong>, so a client that retries on this cannot
+     * duplicate a payment.
+     *
+     * <p>The listed types are exactly the ones a sick database produces, and no more. A
+     * {@link org.springframework.dao.DataIntegrityViolationException} or a
+     * {@code BadSqlGrammarException} is a defect in <em>this</em> service and is deliberately left
+     * to fail as one: dressing a broken statement up as "storage unavailable" would send an operator
+     * to look at PostgreSQL and hide the bug for as long as that took.
+     */
+    @ExceptionHandler({
+        // Query timeout, deadlock loser, optimistic/pessimistic concurrency failure - retryable.
+        TransientDataAccessException.class,
+        RecoverableDataAccessException.class,
+        // The connection could not be obtained or was lost mid-statement. Spring classifies this as
+        // non-transient, which is a statement about the SQL rather than about the outage.
+        DataAccessResourceFailureException.class,
+        // No connection to even begin with, and a COMMIT that did not complete.
+        CannotCreateTransactionException.class,
+        TransactionSystemException.class
+    })
+    public ResponseEntity<ProblemDetail> handleStorageUnavailable(Exception e) {
+        // WARN with the message only. The cause chain carries JDBC URLs and credentials in some
+        // drivers' messages, and none of it reaches the wire either way.
+        log.warn("Instruction store unavailable: {}: {}", e.getClass().getSimpleName(), e.getMessage());
+        metrics.storageUnavailable();
+
+        return ResponseEntity.status(ProblemType.STORAGE_UNAVAILABLE.status())
+                .header(HttpHeaders.RETRY_AFTER, "5")
+                .body(problem(ProblemType.STORAGE_UNAVAILABLE, ProblemType.STORAGE_UNAVAILABLE.title()));
     }
 
     @ExceptionHandler(AdmissionControl.IngestOverloadedException.class)

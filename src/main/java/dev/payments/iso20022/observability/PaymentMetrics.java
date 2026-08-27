@@ -24,6 +24,7 @@ public class PaymentMetrics {
     private final Counter rejected;
     private final Counter unmappable;
     private final Counter signatureRejected;
+    private final Counter storageUnavailable;
     private final Counter published;
     private final Counter failed;
     private final Counter deadLettered;
@@ -47,6 +48,9 @@ public class PaymentMetrics {
                 .register(registry);
         this.signatureRejected = Counter.builder("payments.ingest.signature_rejected")
                 .description("Requests refused on signature or certificate grounds")
+                .register(registry);
+        this.storageUnavailable = Counter.builder("payments.ingest.storage_unavailable")
+                .description("Requests refused because the instruction store could not be reached")
                 .register(registry);
         this.published = Counter.builder("payments.outbox.published")
                 .description("Events that reached the broker")
@@ -88,6 +92,17 @@ public class PaymentMetrics {
 
     public void signatureRejected() {
         signatureRejected.increment();
+    }
+
+    /**
+     * The database refused or dropped the connection and the request was answered {@code 503}.
+     *
+     * <p>Separate from every other rejection counter on purpose: this is the only one that means
+     * <em>this service</em> is unwell rather than that a client sent something wrong, so it is the
+     * one that should page someone.
+     */
+    public void storageUnavailable() {
+        storageUnavailable.increment();
     }
 
     /**
