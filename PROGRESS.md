@@ -1212,3 +1212,37 @@ must not point at a workflow that does not yet exist:
 `src/test/java/dev/payments/iso20022/outbox/CrashBetweenPublishAndMarkTest.java` (new),
 `src/test/java/dev/payments/iso20022/observability/ObservabilityTest.java`, `TASKS.md`, `PROGRESS.md`,
 `.git-commit-msg.txt`.
+
+## 2026-08-27 (later) - pushed, and CI's first run earned its keep immediately
+
+Seven commits pushed to `origin/main` after rebasing onto `8606a56 Create LICENSE`, which had been
+added on GitHub in the meantime. Linear history, no merge commit, no force push.
+
+**The first CI run this repository has ever had failed in 13 seconds - both jobs, at the first line
+that invokes a script.** `mvnw` and all four `scripts/*.sh` were recorded in the index as `100644`,
+so `./mvnw` is not executable on a Linux runner and the step dies before Maven is reached.
+
+It has been that way since the initial commit, and no amount of local verification could have found
+it: `core.fileMode` is false on this Windows checkout, so git ignores the working tree's mode
+entirely. `ls -la` shows `-rwxr-xr-x`, `git ls-files -s` shows `100644`, and bash on Windows never
+consults the bit. Everything passed locally, every time, for the whole project.
+
+A reviewer cloning this repository on Linux or macOS would have hit it on the **first command
+`README.md` tells them to type**. That is worth recording plainly, because it is the honest answer to
+"why bother activating CI when the gate already passes locally": *the gate passing locally was never
+evidence that a stranger could run it.*
+
+Fixed with `git update-index --chmod=+x mvnw scripts/*.sh` (`d70488d`). `mvnw.cmd` stays `100644` -
+it is a Windows batch file with no use for the bit. Nothing guards this with a test and nothing
+should; the guard is the workflow, which is exactly how it surfaced.
+
+Re-run green: **run 33104550292 on `d70488d`** - `mvnw verify` 176 s success, `README commands` 175 s
+success with the on-failure log step correctly skipped, `docker kill durability` skipped as its
+`workflow_dispatch` condition intends. T024 closed.
+
+One flake seen on the way, recorded rather than smoothed over:
+`AdmissionControlTest.theConfiguredCapacityAdmitsNormalConcurrency` errored once locally with
+`ResourceAccessException: I/O error on POST` - 200 concurrent POSTs against embedded Tomcat on a
+two-core host, a connection-level failure rather than an assertion. Green on re-run and in CI. It is
+the same family as T022 and is noted there rather than filed separately, since one sighting is not
+yet a pattern.

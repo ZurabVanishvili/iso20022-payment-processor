@@ -310,7 +310,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       *inside its claim transaction* - 46 s holding one database connection on this host, long enough
       to trip Hikari's 30 s leak detector. That is T025/T026 and ADR 0008.
 
-- [~] T024 (deps: T001) Move the CI workflow to `.github/workflows/` so it actually runs
+- [x] T024 (deps: T001) Move the CI workflow to `.github/workflows/` so it actually runs
       `docs/ci/github-actions-verify.yml` was written there because the agent's own settings deny
       `Edit(./.github/workflows/**)`; the repo has no `.github/` directory, so T001's CI acceptance
       criterion is still unmet and no push is gated. Now that the repo is on GitHub this is a rename.
@@ -332,8 +332,22 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       - `durability` is `workflow_dispatch` only, with the reasoning in a comment: its result depends
         on how much CPU the runner had, and a badge that goes red on a busy runner is worse than no
         badge.
-      `README.md` carries the badge. **Remaining, and only the human can do it: commit and push.**
-      Nothing here has been verified against the real Actions runner, and that is the last AC.
+      `README.md` carries the badge.
+      **Pushed 2026-08-27, and the Actions tab is green: run 33104550292 on `d70488d`.**
+      `mvnw verify` 176 s, Verify step success. `README commands` 175 s, "Execute every command in
+      README.md" success, with the on-failure log step correctly skipped. `docker kill durability`
+      skipped, as its `workflow_dispatch` condition intends. All three ACs met.
+      **The first run failed in 13 seconds and found a real defect that no local verification could
+      have.** `mvnw` and all four `scripts/*.sh` were recorded in the index as `100644`, so on a Linux
+      runner `./mvnw` is not executable and both jobs died before Maven was reached. It has been that
+      way since the initial commit and was invisible here because `core.fileMode` is false on this
+      Windows checkout: `ls -la` shows `-rwxr-xr-x` while `git ls-files -s` shows `100644`, and bash
+      on Windows never consults the bit. A reviewer cloning this repository on Linux or macOS would
+      have hit it on the first command `README.md` tells them to type.
+      That is the answer to "why activate CI when the gate already passes locally" - the gate passing
+      locally was never evidence that a stranger could run it. Fixed in `d70488d` with
+      `git update-index --chmod=+x`; `mvnw.cmd` deliberately left at `100644`. No test guards this,
+      and none should: the guard is the workflow, which is how it was found.
 
 - [ ] T025 (deps: T009) Warm the Kafka client outside the relay's claim transaction
       Found while verifying the README against a genuinely cold stack. The first `pacs.008` event
