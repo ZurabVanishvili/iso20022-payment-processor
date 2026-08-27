@@ -58,9 +58,16 @@
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
 
-    <!-- JPA carries the entity/read model. The concurrency-critical statements
-         (ON CONFLICT DO NOTHING, FOR UPDATE SKIP LOCKED) are hand-written SQL over
-         JdbcTemplate, because their correctness depends on the exact statement issued. -->
+    <!-- Every statement in this system is hand-written SQL over JdbcTemplate, because the
+         correctness of the load-bearing ones (ON CONFLICT DO NOTHING, FOR UPDATE SKIP LOCKED,
+         the guarded status UPDATE) IS the exact statement issued, and an ORM that decided on
+         its own to SELECT-then-INSERT would reintroduce the race the constraint removes.
+
+         So there is no @Entity in this repository, and this starter is therefore carrying
+         Hibernate for two things only: the JpaTransactionManager, and ddl-auto=validate as a
+         guard against schema drift - which, with no entities to validate, currently guards
+         nothing. That is honest rather than tidy; T027 records the question of dropping to
+         spring-boot-starter-jdbc and what it would cost. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-data-jpa</artifactId>

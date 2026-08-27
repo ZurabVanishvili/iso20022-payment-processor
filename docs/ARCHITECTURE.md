@@ -132,6 +132,14 @@ The relay is the second transaction owner and lives inside `payment.outbox`; it 
 `SKIP LOCKED` is what makes N relay instances safe: a row locked by instance A is invisible to
 instance B rather than blocking it. The cost is that global ordering is not preserved (§6).
 
+Steps 1–4 are **one transaction**, so a database connection and up to `batch-size` row locks are held
+across a network round trip to the broker. That is the single deliberate coupling in this design; it
+is bounded by a transaction timeout, a batch budget derived from it, a producer delivery timeout and a
+startup invariant that refuses to boot if the last two could invert. The argument for keeping it, the
+alternative that was rejected, and one measured case where those bounds do **not** hold are in
+[ADR 0008](adr/0008-claim-transaction-held-across-the-kafka-publish.md).
+
+
 ### 4.2b Terminal status sweeper
 
 Deciding when an instruction is finished is **not** done inside the claiming transaction, and it is
