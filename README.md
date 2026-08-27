@@ -367,11 +367,12 @@ curl -s http://localhost:8080/v1/payments/instructions/DEMO-0001
 }
 ```
 
-Ask again shortly afterwards and `status` is `PUBLISHED`, with a second history entry: the relay has
+Ask again a second later and `status` is `PUBLISHED`, with a second history entry: the relay has
 picked the outbox rows up and the sweeper has seen every one of them reach the broker. That gap is the
-design, not a delay to apologise for — the `202` means *committed*, not *published*. On a
-just-started stack the first event takes noticeably longer, because the first relay poll pays for
-creating the Kafka client; that is measured and explained in
+design, not a delay to apologise for — the `202` means *committed*, not *published*. Measured on a
+genuinely cold stack, the first event's outbox-to-broker lag is **0.146 s**; it used to be 46 s,
+because the first relay poll built the Kafka client inside its own transaction. What that cost, how
+it was found and why it is fixed the way it is:
 [ADR 0008](docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md).
 
 Note what is **not** in that response: no payload, no account identifier, no debtor or creditor name.

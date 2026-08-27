@@ -23,6 +23,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaAdmin;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
@@ -59,6 +60,9 @@ class OutboxRelayTest extends KafkaIntegrationTest {
 
     @Autowired
     private KafkaTemplate<String, byte[]> kafkaTemplate;
+
+    @Autowired
+    private KafkaClientWarmUp warmUp;
 
     @BeforeEach
     void clear() {
@@ -138,6 +142,28 @@ class OutboxRelayTest extends KafkaIntegrationTest {
         assertThat(String.valueOf(config.get("enable.idempotence")))
                 .as("bounds the duplicate rate; the at-least-once contract still comes from the outbox")
                 .isEqualTo("true");
+    }
+
+    @Test
+    void warmingUpResolvesTheClusterIdThatTheFirstSendWouldOtherwiseResolveMidTransaction() {
+        // The AdminClient round trip is one half of the 46-second connection hold recorded in
+        // ADR 0008 - it happens inside publishBatch()'s transaction because that is simply whoever
+        // sends first. Asserted on the cached value rather than on elapsed time, because a stopwatch
+        // here would measure the host (T022).
+        KafkaAdmin admin = kafkaTemplate.getKafkaAdmin();
+        assertThat(admin)
+                .as("observation is enabled, so KafkaTemplate resolves a cluster id and must have an admin to do it")
+                .isNotNull();
+
+        // Back to the state a freshly started process is in.
+        admin.setClusterId(null);
+        assertThat(admin.getClusterId()).isNull();
+
+        warmUp.warmUp();
+
+        assertThat(admin.getClusterId())
+                .as("after warm-up the round trip is already paid, so the relay's first poll does not pay it")
+                .isNotBlank();
     }
 
     @Test

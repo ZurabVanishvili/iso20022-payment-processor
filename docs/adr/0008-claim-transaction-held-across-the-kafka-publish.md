@@ -80,7 +80,8 @@ what stops one poison message blocking the queue.
    untouched because ingest never publishes.
 2. **`idle in transaction` sessions during a broker slowdown.** Correct, expected, and alarming to a
    DBA who has not read this page. Named here so it can be recognised rather than escalated.
-3. **The first poll after start-up is *not* bounded by any of the above, and this was measured.**
+3. **The first poll after start-up was *not* bounded by any of the above. Fixed; kept here because
+   the reasoning outlived the bug.**
    Spring Kafka creates the producer lazily, and with `observation-enabled: true` the first
    `KafkaTemplate.send()` also resolves the cluster id through an `AdminClient`. Both happen inside
    the claim transaction. On the 2-vCPU host used for `docs/performance.md`:
@@ -107,9 +108,25 @@ what stops one poison message blocking the queue.
      is the one relationship in this design that is **not** asserted against the transaction timeout.
 
    It is a once-per-process cost and invisible in steady state, which is exactly why nothing caught
-   it: every load measurement in this repository was taken against a warm producer. It is also the
-   reason the README does not promise that an event is published "a second after" a cold
-   `docker compose up`.
+   it: every load measurement in this repository was taken against a warm producer. It took running
+   the README's own quick start against a genuinely cold stack.
+
+   **`KafkaClientWarmUp` now builds the client at start-up, on a virtual thread that holds no
+   transaction and no connection.** Re-measured on the same host, same cold-stack procedure: the
+   first event's `created_at` to `sent_at` is **0.146 s**, against 46 s before, and the Hikari leak
+   warning is gone. The client still takes about two seconds to build - it is simply built somewhere
+   that costs nothing.
+
+   The warm-up is deliberately **best effort and off the start-up thread**. Resolving a cluster id
+   contacts the broker, so doing it inline would make readiness depend on the broker being up, which
+   is the exact coupling ADR 0001 exists to remove. If it fails, the relay pays the cost on its first
+   poll exactly as it did before - nothing is worse for having tried. It is also gated on
+   `iso20022.relay.enabled`, so a process with the relay switched off never reaches for a broker.
+
+   **`max.block.ms` remains unasserted against the transaction timeout** (T026). Warming the client
+   makes it far less likely to bite, since metadata is already resolved before the relay ever sends,
+   but "less likely" is not a bound, and the invariant is still the one relationship in this design
+   that is not enforced at startup.
 
 ## Alternative: publish outside the transaction, behind an in-flight lease
 

@@ -130,7 +130,7 @@ currently unmet and the measurement is noisy.
 benchmark, not a getting-started step, which is why the README's quick start uses
 `docker compose up -d --build --wait` instead.
 
-### A real finding: the first relay poll pays for the Kafka client, inside its transaction
+### A real finding, since fixed: the first relay poll paid for the Kafka client inside its transaction
 
 Observed while verifying the README against a cold stack. The first `pacs.008` event took **46 seconds**
 to reach the broker, not the second or two a warm relay takes:
@@ -151,9 +151,28 @@ Hikari's 30 s leak detector, whose stack trace is what identified the cause.
 It is a once-per-process cost and invisible in steady state, which is why every load number above —
 all taken against a warm producer — missed it. It is also a genuine hole in the bound ADR 0008 claims:
 `delivery.timeout.ms`, the derived batch budget and `@Transactional(timeout = 15)` each fail to cover
-it, for three different reasons. [ADR 0008](adr/0008-claim-transaction-held-across-the-kafka-publish.md)
-sets out why, and it is tracked as **T025** (warm the client at start-up) and **T026** (assert
-`max.block.ms` below the transaction timeout).
+it, for three different reasons.
+
+**Fixed (T025).** `KafkaClientWarmUp` builds the producer, fetches the topic metadata and resolves the
+cluster id at start-up, on a virtual thread that holds no transaction and no database connection.
+Re-measured on the same host with the same cold-stack procedure — `docker compose down`, then
+`up -d --build --wait`, then a single POST:
+
+| Cold-stack first event | Before | After |
+|---|---:|---:|
+| `created_at` → `sent_at` | **46 s** | **0.146 s** |
+| Hikari "apparent connection leak" warnings | 1 | **0** |
+| Thread that built the Kafka client | `scheduling-1`, inside `publishBatch()` | `kafka-client-warmup` |
+
+The client still costs about 2.2 s to build. It is simply built somewhere that holds nothing, which
+was always the point — the 46 s was never the client being slow, it was the client being built in the
+wrong place.
+
+The warm-up is best effort: if the broker is down at start-up it logs and gives up, and the relay pays
+the cost on its first poll exactly as before. Making readiness depend on the broker would be the
+coupling ADR 0001 exists to remove. **T026 remains open** — `max.block.ms` is still unasserted against
+the relay transaction timeout, and a warm client makes that far less likely to bite without making it
+bounded.
 
 ## Durability under `docker kill`
 

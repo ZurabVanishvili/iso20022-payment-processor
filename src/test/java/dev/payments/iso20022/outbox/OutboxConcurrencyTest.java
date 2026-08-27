@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 
@@ -41,6 +42,9 @@ class OutboxConcurrencyTest extends KafkaIntegrationTest {
 
     @Autowired
     private OutboxPublisher publisher;
+
+    @Autowired
+    private ApplicationContext context;
 
     @BeforeEach
     void clear() {
@@ -87,6 +91,17 @@ class OutboxConcurrencyTest extends KafkaIntegrationTest {
         drainWithPublisher();
 
         assertThat(publisher.publishBatch().claimed()).isZero();
+    }
+
+    @Test
+    void theKafkaWarmUpIsNotRegisteredWhenTheRelayIsOff() {
+        // The warm-up resolves a cluster id, which contacts the broker. Most contexts in this suite
+        // have no Kafka container at all, so a warm-up that ran in them would add its operation
+        // timeout to every one - which is why it is gated on the same property as the relay it
+        // serves rather than running unconditionally.
+        assertThat(context.getBeanNamesForType(KafkaClientWarmUp.class))
+                .as("nothing should reach for a broker in a context that has deliberately switched the relay off")
+                .isEmpty();
     }
 
     @Test
