@@ -1246,3 +1246,51 @@ One flake seen on the way, recorded rather than smoothed over:
 two-core host, a connection-level failure rather than an assertion. Green on re-run and in CI. It is
 the same family as T022 and is noted there rather than filed separately, since one sighting is not
 yet a pattern.
+
+## 2026-08-27 (later still) - T025: the Kafka client is built somewhere that holds nothing
+
+The 46-second connection hold recorded in ADR 0008 is fixed, and the fix is smaller than the
+investigation was.
+
+`KafkaClientWarmUp` builds the producer, fetches the relay topic's metadata and resolves the cluster
+id on `ApplicationReadyEvent`, on a virtual thread. Three deliberate constraints shaped it:
+
+- **Off the start-up thread.** Resolving a cluster id contacts the broker. Doing it inline would make
+  the application's readiness depend on the broker being up - the exact coupling ADR 0001 exists to
+  remove, and it would gate `docker compose up` on a service the outbox is built to tolerate being
+  absent.
+- **Best effort.** A failure is logged and dropped; the relay then pays the cost on its first poll
+  precisely as before. Nothing is worse for having tried.
+- **Gated on `iso20022.relay.enabled`.** Most test contexts in this suite have no Kafka container at
+  all, so an unconditional warm-up would add its operation timeout to each. Asserted by
+  `OutboxConcurrencyTest.theKafkaWarmUpIsNotRegisteredWhenTheRelayIsOff`.
+
+Re-measured on the same host with the same cold-stack procedure - `compose down`, then
+`up -d --build --wait`, then a single POST:
+
+| cold-stack first event | before | after |
+|---|---:|---:|
+| `created_at` -> `sent_at` | 46 s | **0.146 s** |
+| Hikari "apparent connection leak" warnings | 1 | **0** |
+| thread that built the Kafka client | `scheduling-1`, inside `publishBatch()` | `kafka-client-warmup` |
+
+The client still takes about 2.2 s to build, and that number is worth keeping in view: **the 46 s was
+never the client being slow, it was the client being built in the wrong place.** A timeout would have
+capped the symptom; moving the work removed it.
+
+Two things the project's own rules caught during the work, both improvements:
+
+- Checkstyle's `IllegalCatch` rejected `catch (RuntimeException)`. It now catches the same
+  Spring/Kafka exception pair `OutboxPublisher` catches, and the warm-up thread carries an uncaught
+  handler - otherwise an unexpected failure on a thread nobody joins would be printed to stderr by
+  the JVM's default handler, unstructured and outside the log pipeline.
+- The assertion is on the mechanism, not the clock: the test resets `KafkaAdmin`'s cached cluster id
+  to null, calls `warmUp()`, and asserts it is resolved. T022's lesson, applied without being asked.
+
+**T026 stays open, and warming does not close it.** `max.block.ms` is still unasserted against the
+relay transaction timeout. A warm client makes it far less likely to bite, since metadata is resolved
+before the relay ever sends - but "less likely" is not a bound, and it remains the one relationship in
+this design not enforced at startup.
+
+Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 154 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
+coverage met.

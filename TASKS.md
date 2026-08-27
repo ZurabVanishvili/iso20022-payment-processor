@@ -349,7 +349,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       `git update-index --chmod=+x`; `mvnw.cmd` deliberately left at `100644`. No test guards this,
       and none should: the guard is the workflow, which is how it was found.
 
-- [ ] T025 (deps: T009) Warm the Kafka client outside the relay's claim transaction
+- [x] T025 (deps: T009) Warm the Kafka client outside the relay's claim transaction
       Found while verifying the README against a genuinely cold stack. The first `pacs.008` event
       took **46 s** to reach the broker instead of the second or two a warm relay takes, and the
       cause is that Spring Kafka creates the producer lazily while `observation-enabled: true` makes
@@ -373,6 +373,31 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: no Hikari leak-detection warning appears in the application log during a cold start
       AC: `README.md`'s "shortly afterwards" wording and ADR 0008's Risks section are updated to
       match whatever is then true
+      **Done 2026-08-27.** `KafkaClientWarmUp` builds the producer, fetches topic metadata and
+      resolves the cluster id on `ApplicationReadyEvent`, on a virtual thread holding no transaction
+      and no connection. Gated on `iso20022.relay.enabled`, the same property as the relay it serves,
+      so a context with the relay off never reaches for a broker - which is what keeps the many
+      Kafka-less test contexts from paying an operation timeout each, and is asserted by
+      `OutboxConcurrencyTest.theKafkaWarmUpIsNotRegisteredWhenTheRelayIsOff`.
+      Best effort by design: a broker that is down at start-up is logged and dropped, and the relay
+      then pays the cost on its first poll exactly as before. Doing it inline would make readiness
+      depend on the broker, which is the coupling ADR 0001 exists to remove.
+      **Re-measured, same host, same cold-stack procedure** (`compose down`, `up -d --build --wait`,
+      one POST):
+      | cold-stack first event | before | after |
+      | `created_at` -> `sent_at` | 46 s | **0.146 s** |
+      | Hikari leak warnings | 1 | **0** |
+      | thread that built the client | `scheduling-1`, inside `publishBatch()` | `kafka-client-warmup` |
+      The client still takes ~2.2 s to build. The 46 s was never the client being slow, it was the
+      client being built in the wrong place.
+      Mechanism asserted rather than timed, per T022's lesson:
+      `OutboxRelayTest.warmingUpResolvesTheClusterIdThatTheFirstSendWouldOtherwiseResolveMidTransaction`
+      resets `KafkaAdmin`'s cached cluster id to null, calls `warmUp()`, and asserts it is resolved -
+      a property of the mechanism, not of how fast the host is.
+      Checkstyle's `IllegalCatch` rejected the first version's `catch (RuntimeException)`, correctly.
+      It now catches the same Spring/Kafka exception pair `OutboxPublisher` does, and the warm-up
+      thread carries an uncaught handler so an unexpected failure is logged rather than printed to
+      stderr by the JVM's default handler on a thread nobody joins.
 
 - [ ] T026 (deps: T025) Assert `max.block.ms` below the relay transaction timeout at startup
       `RelayProperties` already refuses to start if `publish-timeout >= transaction-timeout`, because
