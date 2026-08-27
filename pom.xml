@@ -178,6 +178,22 @@
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
 
+      <!-- Two assertions in RelayThroughputTest divide wall-clock numbers, and on a two-core host
+           running the whole suite they measure the machine as much as the code: both have been
+           observed failing while nothing about the relay had changed. Excluded from the gate rather
+           than weakened - lowering either threshold would make it unable to detect a regression to
+           serialised sends, which is the only reason it exists. `./mvnw -B test -Ptiming` runs them
+           deliberately, on a quiet machine. The regression guard that DOES stay in the gate reads the
+           producer's records-per-request-avg, which is 1.0 under serialised sends regardless of how
+           busy the host is. T022, and the class javadoc says the same thing. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludedGroups>timing</excludedGroups>
+        </configuration>
+      </plugin>
+
       <!-- XSD-driven binding generation. Two executions rather than one, because both
            schemas declare a type literally named "Document" in different namespaces; a
            single generation unit would collide on the class name. -->
@@ -417,6 +433,32 @@
                 </goals>
               </execution>
             </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+
+    <!-- The two wall-clock assertions the default gate excludes. `./mvnw -B test -Ptiming`, on an
+         otherwise-idle machine. Coverage is skipped: this profile runs two tests and the 80 % rule
+         would fail on them immediately, saying nothing about throughput. -->
+    <profile>
+      <id>timing</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <excludedGroups combine.self="override"/>
+              <groups>timing</groups>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.jacoco</groupId>
+            <artifactId>jacoco-maven-plugin</artifactId>
+            <configuration>
+              <skip>true</skip>
+            </configuration>
           </plugin>
         </plugins>
       </build>
