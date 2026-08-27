@@ -1,33 +1,338 @@
 # ISO 20022 Payment Processor
 
-Ingests signed ISO 20022 `pain.001` payment initiations, validates and authenticates them, persists
-them exactly once, and emits `pacs.008` credit-transfer events reliably in the presence of crashes,
-duplicate delivery and downstream outages.
+[![CI](https://github.com/ZurabVanishvili/iso20022-payment-processor/actions/workflows/verify.yml/badge.svg)](https://github.com/ZurabVanishvili/iso20022-payment-processor/actions/workflows/verify.yml)
 
-This is a **reference implementation**. It is built entirely from public specifications and it is
-deliberately explicit about what it does not do — see [Out of scope](#out-of-scope) and
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+A corporate customer POSTs a digitally signed ISO 20022 `pain.001` payment initiation. The service
+must authenticate it, store it exactly once no matter how many times the client retries, and then get
+one `pacs.008` credit-transfer event per payment batch to the interbank clearing side — surviving its
+own crash, a dead broker and duplicate delivery on the way. That is the whole engineering problem, and
+almost all of the interesting design is in the word **and**: a database commit and a broker publish
+cannot be made atomic, so the system is built so that nothing ever needs them to be.
 
 ---
 
-## Run it
+## Why this project exists
+
+This is a **reference implementation**, built entirely from public specifications, to show how the
+hard parts of payment-message ingestion and reliable event publication are actually done: XML
+signature verification that is not fooled by wrapping, PKIX trust that is a separate decision from
+signature validity, idempotency that survives concurrent retries, and a transactional outbox whose
+guarantees are stated rather than hoped for.
+
+**It is not a banking product.** It does not connect to any payment network, it does not clear or
+settle anything, and it implements a deliberate subset of ISO 20022 — one message pair, `pain.001.001.09`
+in and `pacs.008.001.09` out. Every performance number in it was measured on one small laptop and is
+published with the target it missed. See [Known limitations](#known-limitations), which is the section
+worth reading first if you are here to judge the engineering rather than the feature list.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    client["Corporate customer"]
+
+    subgraph app["payment-processor  (Spring Boot, Java 21)"]
+        direction TB
+        admit["admission control<br/><i>bounded semaphore → 429</i>"]
+        parse["hardened XML parse<br/><i>one DOM, no DTD, no entities</i>"]
+        xsd["XSD validation<br/><i>pain.001.001.09</i>"]
+        dsig["XMLDSig verification<br/><i>signature matches KeyInfo cert?</i>"]
+        pkix["PKIX trust validation<br/><i>is that cert one we trust?</i>"]
+        map["pacs.008 mapping<br/><i>unmappable → 422, nothing written</i>"]
+
+        subgraph tx1["TRANSACTION 1 — ingest, in InstructionRecorder"]
+            direction TB
+            write["INSERT payment_instruction ON CONFLICT DO NOTHING<br/>INSERT status history<br/>INSERT payment_outbox, one per PmtInf"]
+        end
+
+        subgraph tx2["TRANSACTION 2 — relay, OutboxPublisher every 200 ms"]
+            direction TB
+            claim["SELECT ... FOR UPDATE SKIP LOCKED<br/>then publish every record and await all<br/>then UPDATE status = SENT"]
+        end
+
+        subgraph tx3["TRANSACTION 3 — terminal status sweeper, every 1 s"]
+            direction TB
+            sweep["count SENT + dead-lettered vs nb_of_pmt_inf<br/>then guarded UPDATE out of ACCEPTED"]
+        end
+    end
+
+    db[("PostgreSQL<br/>payment_instruction<br/>payment_outbox<br/>payment_dead_letter")]
+    kafka["Kafka<br/><b>payments.pacs008.v1</b><br/>key = msg_id"]
+    consumer["clearing consumer<br/><i>out of scope</i>"]
+
+    client -->|"signed pain.001 XML"| admit
+    admit --> parse --> xsd --> dsig --> pkix --> map --> write
+    write -->|"one COMMIT"| db
+    db --> claim
+    claim -->|"pacs.008.001.09"| kafka
+    kafka -.-> consumer
+    db --- sweep
+    client -->|"GET status by MsgId"| db
+
+    style tx1 fill:#e8f0fe,stroke:#4285f4
+    style tx2 fill:#fde8e8,stroke:#ea4335
+    style tx3 fill:#e8f5e9,stroke:#34a853
+```
+
+**The three transaction boundaries are the architecture.** Everything else is detail:
+
+- **Transaction 1** writes the instruction *and* its outbox rows and nothing else. It never publishes.
+- **Transaction 2** claims outbox rows, publishes, and marks them sent. It never touches instructions.
+- **Transaction 3** decides when an instruction is finished, from committed counts only.
+
+There is no code path in which a database commit and a broker publish are expected to succeed or fail
+together. Full detail, including the failure-mode table: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Request lifecycle
+
+What happens between `curl` and `202`:
+
+1. **Admission control** takes a permit from a bounded semaphore. None free within 50 ms → `429` with
+   `Retry-After`. Virtual threads make *blocking* cheap; they do nothing for RSA verification, and an
+   unbounded number of requests on a CPU-bound path is a pile-up, not throughput.
+2. **The body is read with a hard 1 MiB cap**, streamed and abandoned if it exceeds it — never
+   buffered whole and measured afterwards.
+3. **The raw bytes are hashed** (SHA-256) *before* parsing, so the idempotency key is a property of
+   what the client sent rather than of our parser.
+4. **One hardened parse** into a DOM. No DTD, no external entities, no XInclude, recoverable errors
+   made fatal.
+5. **That DOM is validated** against the `pain.001.001.09` XSD. Every violation is reported with its
+   XPath, not just the first.
+6. **That same DOM's signature is verified** — located by exact path, exactly one `ds:Signature` in
+   the whole document, covering the whole document.
+7. **The certificate chain from `KeyInfo` is validated with PKIX** against mounted trust anchors. This
+   is a *separate* step with a *separate* error code, because step 6 succeeding proves only that
+   someone owns a private key.
+8. **That same DOM is bound** to JAXB objects. No re-parse anywhere in 4–8, so the tree that was
+   verified cannot differ from the tree that is acted upon.
+9. **The `pacs.008` documents are rendered once.** A schema-valid `pain.001` can still be unmappable
+   (`pacs.008` requires `Cdtr`/`CdtrAgt`, which `pain.001` makes optional) → `422`, nothing written,
+   while the client is still listening.
+10. **One transaction** writes the instruction row, a status-history row and one outbox row per
+    `PmtInf`, each carrying its rendered `pacs.008`. Commit.
+11. **`202 Accepted`** with `Location` and `X-Correlation-Id`. `202` means *committed*, not published —
+    and that distinction is the point of the next section.
+
+## Reliability model
+
+**Delivery is at-least-once, end to end. It is not exactly-once, and no part of this system claims to
+be.** Here is exactly where each guarantee comes from.
+
+| Mechanism | What it gives you |
+|---|---|
+| `payment_instruction` PRIMARY KEY `(msg_id)` + `ON CONFLICT DO NOTHING` | One row per `MsgId`, decided by the database in one statement — never a `SELECT` then an `INSERT` |
+| `payload_sha256` compared on conflict | Tells a **retry** (identical bytes → `202`, original `Location`, nothing written) from a **collision** (different bytes → `409` carrying both digests). `MsgId` alone cannot |
+| `payment_outbox` UNIQUE `(msg_id, pmt_inf_id)` + `ON CONFLICT DO NOTHING` | A replayed ingest emits no second event. Without it, a client retry racing the original sends a duplicate payment instruction to clearing |
+| One transaction for instruction + history + outbox rows | No state exists in which an accepted instruction is missing its events. Proved by SIGKILL, not by argument |
+| `SELECT … FOR UPDATE SKIP LOCKED` | N relay instances, no leader election, no lock contention. A row locked by one is *invisible* to the others rather than blocking them |
+| **Publish, then mark** — in that order, inside the claim transaction | A crash between the two rolls back the mark, releases the lock, and the row is claimed and published again |
+| Exponential backoff (1 s → 60 s capped), failure **committed** not rolled back | A rollback would discard the attempt count with it and a broken row would spin at scheduler speed |
+| Dead-letter after 5 attempts, moved and **deleted** from the outbox in one transaction | A message that can never succeed stops competing with healthy traffic for every batch |
+| Terminal status from committed counts in a separate transaction | Survives dead-letter deletion and two relays holding different rows of the same instruction |
+
+### The duplicate window, stated plainly
+
+Publish-then-mark means there is a window — broker acknowledged, marking commit not yet durable — in
+which a process death causes the event to be published **twice**. That is deliberate. The other
+ordering, mark-then-publish, loses the event entirely, and a payment that silently never reached
+clearing is far worse than one that arrived twice carrying the keys needed to recognise it.
+
+So: **every consumer must deduplicate on `(msg_id, pmt_inf_id)`.** Both travel in the record key and
+in Kafka headers precisely so a consumer can do that without unmarshalling an ISO 20022 document
+first. `acks=all` plus producer idempotence *bounds* the duplicate rate; it does not change the
+contract.
+
+This is not a claim in a document. `CrashBetweenPublishAndMarkTest` publishes a real record to a real
+broker, discards the marking commit exactly as a killed process would, runs the next poll, and asserts
+that two records arrive carrying the same deduplication key.
+
+**Events are also not ordered.** `SKIP LOCKED` trades global ordering for concurrent relays.
+Consumers must be order-independent, or you run a single relay.
+
+## Security model
+
+Four checks, deliberately distinct, in this order — cheapest and most structural first, so hostile
+input never reaches the cryptographic code with an arbitrary shape.
+
+**1. Hardened XML parsing (XXE and entity expansion).** `FEATURE_SECURE_PROCESSING`,
+`disallow-doctype-decl`, external general and parameter entities off, `ACCESS_EXTERNAL_DTD` and
+`ACCESS_EXTERNAL_SCHEMA` set to "no protocol permitted", XInclude off, plus an `EntityResolver` that
+throws and an `ErrorHandler` that makes recoverable errors fatal. Because **no DTD is permitted at
+all**, billion-laughs is unreachable rather than merely bounded. The feature list is held as a
+constant that both the parser and its test read, so a test cannot pass by re-listing what it checks.
+
+**2. XSD validation.** Against a pre-compiled, shared, thread-safe `Schema` (a per-request `Validator`,
+because `Validator` is not thread-safe). Establishes structure before any crypto runs. All violations
+are collected with XPaths.
+
+**3. XMLDSig verification.** `org.jcp.xml.dsig.secureValidation` is set explicitly rather than left to
+a JDK default. The signature is found by **exact path** (`Document/CstmrCdtTrfInitn/SplmtryData/Envlp`)
+and never by searching the tree — searching is what makes **signature wrapping** possible. Counted
+across the *whole* document: two `ds:Signature` elements is a rejection, not a choice. Exactly one
+reference with `URI=""` is required, so a signature cannot cover a chosen subtree while the rest goes
+unsigned.
+
+**4. PKIX trust validation.** The certificate arrives in `KeyInfo`, supplied by the same untrusted
+party that supplied the document. Verifying the signature against it proves possession of a private
+key and **nothing about who holds it** — an attacker generates a keypair in a second. Only this step
+turns a valid signature into an authenticated message: the chain must build to an anchor in a mounted
+PEM bundle. A self-signed root in `KeyInfo` is stripped, not rejected. Validity in time is checked
+first and reported separately.
+
+**Signature validity and certificate trust are never collapsed into one error code.** A
+cryptographically perfect signature from an unknown issuer gets `certificate-untrusted`, not
+`signature-invalid`, because an operator seeing one reaches for the client and the other means looking
+at the truststore. If the trust bundle is missing or empty the service **refuses to start** — an empty
+trust set would reject every message with a client-fault error code.
+
+Threat model, including accepted residual risk: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+### Errors
+
+Every error is an RFC 9457 problem document. Nothing derived from an exception's class, cause or stack
+reaches the wire.
+
+| Status | `type` (suffix of `urn:iso20022-processor:problem:`) | Means |
+|---|---|---|
+| 400 | `malformed-xml` | Not well-formed, or contains a DTD or external entity |
+| 400 | `xsd-validation-failed` | Carries **every** violation with its XPath, not just the first |
+| 400 | `invalid-request` | A path or query parameter failed Bean Validation at the boundary |
+| 401 | `signature-missing` | No `ds:Signature`, or not at the one place one is read from |
+| 401 | `signature-invalid` | The bytes do not match the signature |
+| 401 | `certificate-untrusted` | The signature is **valid** — the issuer is not one we trust |
+| 401 | `certificate-expired` | Chains correctly, but outside its validity window |
+| 404 | `instruction-not-found` | No instruction with that `MsgId` |
+| 409 | `duplicate-message-id-payload-mismatch` | Same `MsgId`, different bytes. Both digests are returned |
+| 413 | `payload-too-large` | Over the 1 MiB cap |
+| 422 | `unmappable-instruction` | Schema-valid but cannot become a `pacs.008` (ADR 0007) |
+| 429 | `ingest-overloaded` | Admission control shed the request; `Retry-After` included |
+| 503 | `storage-unavailable` | The database could not be reached. **No `202` is ever returned for an instruction that did not commit**, so retrying is free |
+
+## Concurrency
+
+Three places where two things genuinely race, and what resolves each:
+
+**Two clients submitting the same `MsgId` at once.** One `INSERT … ON CONFLICT DO NOTHING` wins, the
+other takes the conflict branch and compares digests. Both callers get an answer that is correct for
+what they sent. There is no application-level lock and no check-then-act window, because the decision
+is one statement.
+
+**Two relay instances draining the outbox.** `FOR UPDATE SKIP LOCKED` is the whole answer. Plain
+`FOR UPDATE` would make instance B *wait* on rows instance A holds, serialising the relay and making a
+second instance pure cost. `SKIP LOCKED` makes those rows *invisible* to B instead, so instances add
+throughput and one slow row stalls nothing behind it — and no leader election is needed, because two
+relays can never hold the same row. The claim is `ORDER BY id`, so relay-versus-relay deadlock is not
+reachable. The exact SQL is a constant that a test asserts on, because dropping `SKIP LOCKED` in a
+refactor would leave every functional test green while quietly serialising the system.
+
+**Two sweepers deciding one instruction is finished.** `SKIP LOCKED` again on the claim, and then a
+*guarded* `UPDATE … WHERE status = 'ACCEPTED'`: a history row is appended only if that update affected
+one row. The loser re-evaluates its `WHERE` clause, matches zero rows, and appends nothing. That is
+what makes the sweep idempotent without a unique constraint that would turn a benign re-run into an
+error someone has to catch and ignore.
+
+The relay holds a database transaction across the Kafka publish. That is the one deliberate coupling
+in the design, it is bounded three ways, and one first-poll case where those bounds are **not** enough
+was measured and is documented rather than hidden:
+[ADR 0008](docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md).
+
+## Testing strategy
+
+154 tests, 152 of them in the default gate. **Integration tests run against real PostgreSQL and real
+Kafka via Testcontainers.** H2 and
+in-memory brokers are not used anywhere, because this design depends on `ON CONFLICT DO NOTHING`,
+`FOR UPDATE SKIP LOCKED`, `jsonb` and `bytea` behaviour that a substitute does not reproduce — a green
+suite against H2 would be evidence of nothing.
+
+| Test level | What is verified |
+|---|---|
+| **Unit** | backoff arithmetic, the `pacs.008` mapping table, admission-control permit accounting, XSD violation collection |
+| **Integration** | real PostgreSQL and Kafka: idempotency constraints, transaction boundaries, the full HTTP pipeline, RFC 9457 shapes |
+| **Concurrency** | two relay publishers over one outbox; two sweepers racing one instruction; 20 simultaneous identical submissions |
+| **Security** | XXE, billion laughs, any DTD at all, tampered content, misplaced signature, two signatures, partial-document reference, untrusted issuer, expired certificate |
+| **Failure** | crash between broker ACK and DB mark; retry with backoff; DLQ after exhaustion; poison row not blocking its batch; database outage → `503` |
+| **Observability** | correlation id across the broker boundary, one JSON log object per line, a counter on every failure path, no PII in any metric tag |
+| **Durability** | `SIGKILL` mid-load: nothing lost, nothing half-written, asserted per `MsgId` |
+| **Performance** | ingest latency and throughput, publish lag, relay batching |
+
+The full claim-to-test map — every property this README asserts, next to the test that fails if it
+stops being true — plus the known test gaps: [docs/testing.md](docs/testing.md).
+
+## Performance
+
+**These are engineering benchmarks on one laptop, not production SLAs.** Measured on a **2-logical-CPU**
+Windows host running Docker Desktop with the application, PostgreSQL, Kafka, Jaeger **and the load
+generator all sharing those two cores**. p95/p99 are percentiles over individual request latencies
+within a run; `429` responses are counted as errors even though shedding load is correct behaviour.
+
+| Run | Offered | Achieved | p50 | p95 | p99 | Errors | Publish-lag p99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A | 150 req/s | **133 req/s** | 9 ms | 49 ms | **176 ms** | **0** | not measured |
+| C | 300 req/s | 266 req/s | 80 ms | 941 ms | 1,680 ms | 517 × `429` | not measured |
+| D | 150 req/s | 133 req/s | 34 ms | 4,223 ms | 7,219 ms | 682 × `429` | **30.2 s** |
+
+Publish lag is `created_at` → `sent_at` per event, computed **by the database** over every row in the
+run — the same values the `payments.outbox.publish_lag` timer records.
+
+**Targets currently met:** ingest latency (p99 176 ms against a 200 ms target, zero errors, run A);
+graceful degradation under overload (at 300 req/s it sheds with `429` and stays bounded rather than
+collapsing); durability under `docker kill`; 89 % line coverage (998 of 1,123) against an 80 % floor.
+
+**Targets currently missed, and left as written:** 500 req/s (reached 133 on two shared cores, and
+untested on the 4 dedicated vCPU the target assumes); publish-lag p99 under 2 s (**30.2 s**, improved
+5× from 153 s once the relay stopped awaiting each send in turn, but still ~15× over); relay throughput
+1,000 events/s (**488**); 30 s cold start (**median 33 s** over three runs).
+
+**Likely bottlenecks:** core count, not a lock or a pool. Ingest is CPU-bound — a DOM parse, XSD
+validation and an RSA-2048 verification per request — and at 133 req/s the distribution is tight
+(p50 9 ms), which is the signature of a small per-request cost against too few cores. The relay in
+isolation moves 488 events/s against ~252/s being created, so the publish mechanism is no longer the
+constraint; two cores shared between ingest and the relay is.
+
+Method, every run, the cold-start re-measurement, the durability output, **and the two load-test
+mistakes worth recording** — including the version that measured its own driver and reported a
+confident 42 req/s: [docs/performance.md](docs/performance.md).
+
+## Quick start
 
 You need Docker and `curl`. Nothing else.
 
 ```bash
-docker compose up -d --build
-./scripts/cold-start.sh
+docker compose up -d --build --wait
 ```
 
-> If port 8080 or 5432 is already taken on your machine, `export APP_PORT=18080 DB_PORT=55432`
-> first — every command below and both scripts honour them. That is how the commands in this file
-> were verified, because 8080 belongs to something else on the build host.
->
-> Every fenced command here is executed by `./scripts/verify-readme.sh`, so it cannot drift. That
-> script is also why there is no `| jq` anywhere below: this page claims you need only Docker and
-> `curl`, and running the commands is what caught the claim being untrue.
+That one command brings up the application, PostgreSQL, Kafka (KRaft, no ZooKeeper) and Jaeger, and
+returns only once every container reports healthy. First run builds the image, so allow a few minutes;
+after that it is well under a minute.
 
-`cold-start.sh` waits for the service and prints how long it took. Then submit a signed payment:
+> If port 8080 or 5432 is taken on your machine, `export APP_PORT=18080 DB_PORT=55432` first — every
+> command here and both scripts honour it. That is how these commands were verified, because 8080
+> belongs to something else on the build host.
+
+To build and test from source (JDK 21 and a working Docker daemon; the Maven wrapper is committed):
+
+```bash
+./mvnw -B verify
+```
+
+That is the full gate: unit, integration, concurrency, security and observability tests, then Spotless,
+Checkstyle, SpotBugs and JaCoCo (which fails below 80 % line coverage). It is exactly what CI runs.
+
+Two suites are excluded from the default gate because they need the compose stack up and take minutes:
+
+```bash
+./mvnw -B verify -Pdurability      # SIGKILLs the app container mid-load
+./mvnw -B gatling:test -Ploadtest  # the load test behind the numbers above
+```
+
+> **The demo stack trusts a private key that is committed to this repository.** `docker-compose.yml`
+> mounts `src/test/resources/pki/trust-anchors.pem` so the example below works out of the box, which
+> means anyone can sign a document this stack accepts. A real deployment mounts its own bundle, and the
+> service refuses to start without one.
+
+## Example request
+
+Submit the committed signed example:
 
 ```bash
 curl -i -X POST http://localhost:8080/v1/payments/instructions \
@@ -38,7 +343,7 @@ curl -i -X POST http://localhost:8080/v1/payments/instructions \
 ```
 HTTP/1.1 202 Accepted
 Location: /v1/payments/instructions/DEMO-0001
-X-Correlation-Id: 6f1c0a2e-...
+X-Correlation-Id: d8290715-3abe-4e21-82c4-4fdcee8d2f3a
 ```
 
 Ask what happened to it:
@@ -51,29 +356,32 @@ curl -s http://localhost:8080/v1/payments/instructions/DEMO-0001
 {
   "msgId": "DEMO-0001",
   "status": "ACCEPTED",
-  "receivedAt": "2026-08-19T20:03:43.473313Z",
+  "receivedAt": "2026-08-27T14:12:07.447320Z",
   "nbOfTxs": 3,
   "nbOfPmtInf": 2,
   "ctrlSum": 1350.00000,
-  "signerSubjectDn": "CN=TEST-ONLY-DO-NOT-USE-IN-PRODUCTION Signer, ...",
+  "signerSubjectDn": "CN=TEST-ONLY-DO-NOT-USE-IN-PRODUCTION Signer,OU=...,O=Nobody,C=XX",
   "history": [
     { "fromStatus": null, "toStatus": "ACCEPTED", "occurredAt": "...", "correlationId": "..." }
   ]
 }
 ```
 
-Ask again a second later and `status` is `PUBLISHED`, with a second history entry: the relay has
-picked the outbox rows up and the sweeper has seen every one of them reach the broker. That gap is
-the design, not a delay to apologise for — the `202` means *committed*, not *published*.
+Ask again shortly afterwards and `status` is `PUBLISHED`, with a second history entry: the relay has
+picked the outbox rows up and the sweeper has seen every one of them reach the broker. That gap is the
+design, not a delay to apologise for — the `202` means *committed*, not *published*. On a
+just-started stack the first event takes noticeably longer, because the first relay poll pays for
+creating the Kafka client; that is measured and explained in
+[ADR 0008](docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md).
 
-Note what is **not** there: no payload, no account identifier, no debtor or creditor name. The
-status projection drops PII in the type, so no future endpoint can leak it by reusing the record.
+Note what is **not** in that response: no payload, no account identifier, no debtor or creditor name.
+The status projection drops PII *in the type*, so no future endpoint can leak it by reusing the record.
 
-Submit **the same bytes** again and you get `202` and the same `Location`, with no second row and no
-second event. Submit *different* bytes under the same `MsgId` and you get `409` carrying both
-payload digests — that is a client defect and it is meant to be loud.
+Submit **the same bytes** again and you get `202` with the same `Location`, no second row and no second
+event. Submit *different* bytes under the same `MsgId` and you get `409` carrying both payload digests
+— a client defect, made loud.
 
-Other things to look at:
+Other things to look at while it is running:
 
 | What | Where |
 |---|---|
@@ -83,255 +391,75 @@ Other things to look at:
 | Traces | <http://localhost:16686> (Jaeger) |
 | Which schemas this instance enforces | <http://localhost:8080/actuator/info> |
 
-> **The demo stack trusts a key that is committed to this repository.** `docker-compose.yml` mounts
-> `src/test/resources/pki/trust-anchors.pem` so the example above works out of the box. Anyone can
-> sign a document that stack will accept. A real deployment mounts its own bundle, and the service
-> refuses to start without one.
-
-## Build and test
+When you are done:
 
 ```bash
-./mvnw -B verify
+docker compose down
 ```
 
-Integration tests run against **real** PostgreSQL and **real** Kafka via Testcontainers — H2 and
-in-memory brokers are not used anywhere, because they hide the dialect, `jsonb` and `SKIP LOCKED`
-behaviour this design depends on. The gate also runs Spotless, Checkstyle, SpotBugs and JaCoCo
-(fails below 80% line coverage).
+## Important engineering decisions
 
-Two suites are excluded from the default gate because they need the compose stack:
+Eight decisions where a competent engineer could reasonably have chosen otherwise. Each ADR states its
+context, the decision, the consequences, and the **alternatives that were rejected and why** — indexed
+with one-sentence summaries in [docs/adr/README.md](docs/adr/README.md).
 
-```bash
-./mvnw -B verify -Pdurability      # kills the app container mid-load
-./mvnw -B gatling:test -Ploadtest  # the load test below
-```
+- [**Why a PostgreSQL transactional outbox**](docs/adr/0001-transactional-outbox-for-publish-atomicity.md) — and why not 2PC, and why not the far more common after-commit listener
+- [**Why at-least-once instead of claiming exactly-once**](docs/adr/0001-transactional-outbox-for-publish-atomicity.md) — the same ADR, because the honest guarantee is a consequence of the outbox rather than a separate choice
+- [**Why `MsgId` plus a payload digest, not `MsgId` alone**](docs/adr/0002-msgid-and-payload-digest-as-idempotency-key.md) — one cannot distinguish a retry from a reused reference
+- [**Why Kafka over ActiveMQ Artemis**](docs/adr/0003-kafka-over-activemq-artemis.md) — once the outbox has paid for delivery semantics, the comparison is about consumer replay and cold start, not guarantees
+- [**The XML signature trust model**](docs/adr/0004-pkix-trust-anchors-from-a-mounted-pem-truststore.md) — why signature validity and certificate trust are two checks with two error codes, and why revocation checking is the largest accepted gap
+- [**Why one hardened parse, not three**](docs/adr/0005-single-hardened-parse-for-validate-verify-bind.md) — two fewer hardening surfaces, and no time-of-check/time-of-use gap for a wrapping attack
+- [**Where the signature lives, and why it is not a BAH**](docs/adr/0006-signature-carried-in-supplementarydata-not-the-bah.md) — `pain.001` has no `Sgntr` element, and what this choice costs in interoperability
+- [**Which `pacs.008` fields are synthesised**](docs/adr/0007-synthesised-bank-side-fields-in-the-pacs008-mapping.md) — customer-to-bank in, bank-to-bank out, and why `422` at the boundary beats a dead letter later
+- [**Why the relay holds its transaction across the Kafka publish**](docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md) — the one deliberate coupling, its three bounds, the measured case where they are not enough, and why the textbook refactor is still the wrong change here
 
----
+## Known limitations
 
-## How it works
+Said plainly, because scope honesty is worth more than a longer feature list.
 
-```mermaid
-flowchart LR
-    corp["Corporate customer"] -->|"signed pain.001"| ingest
+- **This is a portfolio and reference implementation, not a production system.** No real bank
+  connectivity, no SWIFT integration, no settlement, no FX, no ledger accounting, no UI.
+- **A deliberate subset of ISO 20022.** One message pair: `pain.001.001.09` in, `pacs.008.001.09` out.
+  No `pacs.002` status reports, no `camt` reporting back to the customer. No claim of full coverage.
+- **Not all performance targets are met.** 500 req/s, publish-lag p99 under 2 s, relay throughput
+  1,000 events/s and the 30 s cold start are all currently missed. The numbers are published as
+  measured and the targets have not been rewritten to match the hardware.
+- **No certificate revocation checking (CRL/OCSP).** The largest accepted security gap; ADR 0004 says
+  why and what the residual risk is.
+- **`raw_payload` stores customer PII indefinitely.** It is never logged and never returned by any
+  endpoint, but there is no encryption at rest, no retention policy and no erasure path.
+- **The read endpoints are unauthenticated.** Trust is established by the message signature on the
+  write path only. There is no per-record access control and no notion of one submitter reading
+  another's instruction.
+- **The DLQ is observable, not re-drivable.** You can diagnose a dead-lettered event; you cannot replay
+  it from the API.
+- **No ordering guarantee across `pacs.008` events**, by design.
+- **`Expect: 100-continue` on an oversized body deadlocks** instead of returning `413` promptly. Known,
+  reproduced, and tracked as T020 — the handler is right, the handshake is not.
+- **The shipped XSDs come from third-party mirrors.** `iso20022.org` was unreachable from the build
+  environment, so the ISO 20022 terms of use have not been read at the primary source.
+  [`src/main/resources/xsd/NOTICE.md`](src/main/resources/xsd/NOTICE.md) records the exact URLs and
+  digests, and a build-time test fails if either schema drifts from its recorded digest. **Read that
+  before relying on the validation for anything beyond local development.**
 
-    subgraph app["payment-processor"]
-        ingest["admission control<br/>hardened parse<br/>XSD validation<br/>signature + trust<br/>pacs.008 mapping"]
-        relay["relay<br/>FOR UPDATE SKIP LOCKED"]
-        sweeper["status sweeper"]
-    end
+## Repository map
 
-    db[("PostgreSQL<br/>instruction + outbox + DLQ")]
-    kafka["Kafka<br/>payments.pacs008.v1"]
-
-    ingest -->|"one transaction"| db
-    db --> relay --> kafka
-    db --- sweeper
-```
-
-The whole design turns on one idea: **the instruction and its outbox rows commit together, and
-nothing publishes inside that transaction.** A separate relay claims outbox rows with
-`SELECT ... FOR UPDATE SKIP LOCKED`, publishes, and marks them sent. There is no code path in which
-a database commit and a broker publish are expected to succeed or fail together.
-
-The consequences are stated rather than hidden:
-
-- **Delivery is at-least-once.** A crash between the broker acknowledgement and the marking commit
-  republishes the event. Every consumer must deduplicate on `(msg_id, pmt_inf_id)`, which travel in
-  the record key and headers.
-- **Events are not ordered.** `SKIP LOCKED` trades global ordering for concurrent relay instances.
-  Consumers must be order-independent, or run a single relay.
-
-Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), including the failure-mode table.
-
-### Decisions worth arguing about
-
-Each of these is a place a competent engineer could reasonably have chosen otherwise, so each has an
-ADR with its rejected alternatives:
-
-| | |
+| Looking for | Go to |
 |---|---|
-| [0001](docs/adr/0001-transactional-outbox-for-publish-atomicity.md) | Transactional outbox, over 2PC and over an after-commit listener |
-| [0002](docs/adr/0002-msgid-and-payload-digest-as-idempotency-key.md) | `GrpHdr/MsgId` plus a raw-bytes digest as the idempotency key |
-| [0003](docs/adr/0003-kafka-over-activemq-artemis.md) | Kafka over Artemis, once the outbox has already paid for delivery semantics |
-| [0004](docs/adr/0004-pkix-trust-anchors-from-a-mounted-pem-truststore.md) | Trust anchored in a mounted PEM bundle; signature validity and trust as two distinct checks |
-| [0005](docs/adr/0005-single-hardened-parse-for-validate-verify-bind.md) | One hardened parse shared by validation, verification and binding |
-| [0006](docs/adr/0006-signature-carried-in-supplementarydata-not-the-bah.md) | The signature lives in `SplmtryData/Envlp`, not in a Business Application Header |
-| [0007](docs/adr/0007-synthesised-bank-side-fields-in-the-pacs008-mapping.md) | Which `pacs.008` fields are synthesised, and what happens when they cannot be |
-
-### Errors
-
-Every error is an RFC 9457 problem document. The distinctions are load-bearing:
-
-| Status | `type` (suffix of `urn:iso20022-processor:problem:`) | Means |
-|---|---|---|
-| 400 | `malformed-xml` | Not well-formed, or contains a DTD or external entity |
-| 400 | `xsd-validation-failed` | Carries **every** violation with its XPath, not just the first |
-| 401 | `signature-missing` | No `ds:Signature` where one is read from |
-| 401 | `signature-invalid` | The bytes do not match the signature |
-| 401 | `certificate-untrusted` | The signature is **valid** — the issuer is not one we trust |
-| 401 | `certificate-expired` | Chains correctly, but outside its validity window |
-| 409 | `duplicate-message-id-payload-mismatch` | Same `MsgId`, different bytes. Both digests are returned |
-| 413 | `payload-too-large` | Over the 1 MiB cap |
-| 422 | `unmappable-instruction` | Schema-valid but cannot become a `pacs.008` (see ADR 0007) |
-| 429 | `ingest-overloaded` | Admission control shed the request; `Retry-After` included |
-
-`signature-invalid` and `certificate-untrusted` are never collapsed into one code. A
-cryptographically perfect signature from an unknown issuer is not an authenticated message, and an
-operator seeing one of these reaches for the client while the other means checking the truststore.
-
----
-
-## Load test
-
-### Results
-
-Run it yourself:
-
-```bash
-docker compose up -d --build
-./scripts/cold-start.sh
-LOAD_RATE=150 LOAD_DURATION=60 ./scripts/loadtest.sh
-```
-
-Measured on **2026-08-19**, on a **2-logical-CPU** Windows host running Docker Desktop, with the
-application, PostgreSQL, Kafka, Jaeger **and the load generator all sharing those two cores**:
-
-| Run | Offered | Achieved | p50 | p95 | p99 | Errors | Publish-lag p99 | Notes |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| A | 150 req/s | **133 req/s** | 9 ms | 49 ms | **176 ms** | **0** | not measured | Meets the p99 < 200 ms ingest target |
-| B | 150 req/s | 130 req/s | 56 ms | 1,686 ms | 4,009 ms | 179 × `429` | **153 s** | Same offered rate as A, on a busier host; the run where publish lag was measured |
-| C | 300 req/s | 266 req/s | 80 ms | 941 ms | 1,680 ms | 517 × `429` | not measured | Saturated; admission control sheds |
-| D | 150 req/s | 133 req/s | 34 ms | 4,223 ms | 7,219 ms | 682 × `429` | **30.2 s** | Same code as B **except** the relay now pipelines its sends (T019) |
-
-Runs A and B offered the same rate and got materially different ingest latencies. That is not noise
-to be averaged away: A ran on an otherwise-quiet host, B after a long session with more containers
-and warm caches competing for the same two cores. On a machine this small the measurement
-environment moves more than the code does, which is itself the most useful thing these numbers say.
-
-Publish lag is `created_at` → `sent_at` per event, computed by the database over run B's 19,906
-events. It is read from the same values the `payments.outbox.publish_lag` timer records; the exact
-percentile is taken in SQL rather than interpolated from histogram buckets.
-
-### Publish lag: 153 s → 30.2 s, and the target is still missed
-
-`ARCHITECTURE.md` §7 targets a p99 publish lag under 2 s.
-
-Run B measured **153 s**. The cause was in the relay: it awaited **each** `send()` before starting
-the next, so every record paid a full `acks=all` round trip in series and the producer's own batching
-never had a second record to work with. The producer's own accounting said so exactly —
-`records-per-request-avg` was **1.00**.
-
-The relay now issues every send in a batch before awaiting any of them (T019). Measured against a
-sequential baseline timed in the same test run on the same host:
-
-| | Sequential | Pipelined |
-|---|---:|---:|
-| Throughput | 64 events/s | **488 events/s** |
-| `records-per-request-avg` | 1.00 | **3.83** |
-
-Run D re-measures end to end: **publish lag p99 30.2 s**, down 5× from 153 s over 18,900 events.
-
-**The 2 s target is still missed, by about 15×, and it stays as written.** What changed is where the
-constraint lives. The relay in isolation now moves 488 events/s against roughly 252/s being created,
-so the publish mechanism is no longer the bottleneck; what remains is two cores shared between ingest
-and the relay, and run D's own ingest numbers show it — p99 rose to 7.2 s with 682 requests shed,
-against 176 ms and zero on the quiet host of run A. The relay is only fast when something else is not
-using the CPU.
-
-The lag profile is also flat (p50 29.0 s, p99 30.2 s): almost every event waited about the same,
-which is the signature of a backlog that formed during the ramp and drained at a steady rate rather
-than of individual slow publishes. On a host where the relay is not fighting ingest for cores — or
-with relay instances deployed separately, which `SKIP LOCKED` already permits — this number should
-fall much further. That is untested here and is not claimed.
-
-### The 500 req/s target was not met, and here is why
-
-`ARCHITECTURE.md` §7 sets 500 req/s at p99 < 200 ms **on a single instance limited to 4 vCPU**, with
-the database and broker elsewhere. That is not the machine above. Rather than restate the target to
-match what this laptop happened to do, the measured numbers are published as they came out:
-
-- **Two cores, shared five ways.** Ingest is CPU-bound — a hardened DOM parse, XSD validation and an
-  RSA-2048 signature verification per request (ADR 0005) — and it is competing with PostgreSQL,
-  Kafka, Jaeger and a Gatling JVM that is itself doing real work. There is no headroom to measure a
-  4-vCPU target on a 2-vCPU host.
-- **At 300 req/s the service degrades exactly as designed.** It did not fall over, thrash, or start
-  timing out: 517 requests were shed with `429` and `Retry-After` while the rest were still served,
-  and the p99 for the accepted ones stayed bounded. That is admission control doing its job, and it
-  is a more useful result than a number that happened to hit a target.
-- **The shape is right.** At 133 req/s the distribution is tight — p50 9 ms, p99 176 ms, zero errors
-  — which says the per-request cost is small and the ceiling here is core count, not a lock, a pool
-  or a queue. Whether 4 dedicated vCPU reaches 500 req/s is untested and this README will not claim
-  it does.
-
-### What the load test does, and one mistake worth recording
-
-Every request carries a **distinct** `MsgId` with a **fresh signature**. Reusing payloads would turn
-most of the run into idempotent replays, which skip the outbox insert and would flatter the numbers
-by measuring the cheaper path.
-
-The first version signed inside the request body callback. Gatling evaluates that on its Netty
-event-loop threads, so RSA signing serialised the whole injector and the run reported **42 req/s
-with zero `429`s** — the tell-tale shape of a saturated *load generator*, not a saturated server.
-Payloads are now signed in parallel before the first request. A second, smaller version of the same
-mistake: `Pain001Signer` reloaded the PKCS12 keystore on every call, and PBE key derivation is
-deliberately slow — caching it took pre-signing from 18 ms to 6.7 ms per document.
-
-A load test that measures its own driver is worse than no load test, because it produces a number.
-
-
----
-
-## Durability under `docker kill`
-
-```bash
-docker compose up -d --build
-./mvnw -B verify -Pdurability
-```
-
-Measured on **2026-08-19**:
-
-```
-durability: 253 acknowledged, 378 unanswered, 254 stored, 0 lost, 0 partial
-```
-
-253 instructions had been acknowledged with `202` before the kill; every one of them came back
-complete. 254 were stored — the extra one is an unanswered request whose transaction had committed
-before the process died, which is exactly the outcome the second assertion permits. **Nothing was
-lost and nothing was half-written.**
-
-The harness drives sustained ingest, sends **`SIGKILL`** to the application container mid-flight
-(asserting exit code 137, so it cannot accidentally measure a graceful shutdown), restarts it, and
-then checks **per `MsgId`** — never in aggregate — that:
-
-1. every instruction that received a `202` is present with its **complete** set of outbox rows;
-2. every request that got no answer is either fully applied or entirely absent, never partial.
-
-An aggregate assertion would pass while one instruction sat half-written, which is precisely the
-corruption being looked for.
-
-This cannot be a `@SpringBootTest`: an in-JVM test cannot kill the JVM it runs in, and closing a
-context unwinds cleanly and proves nothing.
-
----
-
-## Out of scope
-
-Said plainly, because scope honesty is worth more than a longer feature list:
-
-- Real bank connectivity, SWIFT integration, settlement, FX, ledger accounting, any UI.
-- The downstream `pacs.008` consumer. This project publishes; it does not clear.
-- `pacs.002` status reports and `camt` reporting back to the customer.
-- **Certificate revocation checking (CRL/OCSP).** The largest accepted gap — ADR 0004 says why.
-- Encryption at rest, retention, and erasure. `raw_payload` holds customer PII indefinitely.
-- Authorisation. The read endpoints are unauthenticated; trust is established by the message
-  signature on the write path only.
-- DLQ replay. The dead-letter queue is observable and diagnosable, not re-drivable.
-- Ordering guarantees across `pacs.008` events.
-
-## Schema provenance — read this before relying on validation
-
-`iso20022.org` was **unreachable** from the environment this was built in, so the shipped XSDs come
-from third-party mirrors and the ISO 20022 terms of use have **not** been read at the primary
-source. [`src/main/resources/xsd/NOTICE.md`](src/main/resources/xsd/NOTICE.md) records the exact
-URLs, digests and what must be done before this is used for anything beyond local development. A
-build-time test fails if either schema drifts from its recorded digest.
+| **Ingestion** — endpoint, admission control, hardened parse, XSD validation | [`src/main/java/dev/payments/iso20022/ingest/`](src/main/java/dev/payments/iso20022/ingest/) |
+| **Security** — XMLDSig core validation, PKIX trust | [`src/main/java/dev/payments/iso20022/signature/`](src/main/java/dev/payments/iso20022/signature/) |
+| **The one ingest transaction** | [`ingest/InstructionRecorder.java`](src/main/java/dev/payments/iso20022/ingest/InstructionRecorder.java) |
+| **Outbox** — claim SQL, relay, publisher, DLQ, `pacs.008` mapper | [`src/main/java/dev/payments/iso20022/outbox/`](src/main/java/dev/payments/iso20022/outbox/) |
+| **The `SKIP LOCKED` claim itself** | [`outbox/OutboxRepository.java`](src/main/java/dev/payments/iso20022/outbox/OutboxRepository.java) |
+| **Persistence** — instruction rows, status machine, sweeper, status endpoint | [`src/main/java/dev/payments/iso20022/instruction/`](src/main/java/dev/payments/iso20022/instruction/) |
+| **Schema** — Flyway migrations, the only owner of DDL | [`src/main/resources/db/migration/`](src/main/resources/db/migration/) |
+| **Error taxonomy** — RFC 9457 problem types and the advice that emits them | [`src/main/java/dev/payments/iso20022/api/`](src/main/java/dev/payments/iso20022/api/) |
+| **Observability** — correlation id, metrics, queue-depth gauges | [`src/main/java/dev/payments/iso20022/observability/`](src/main/java/dev/payments/iso20022/observability/) |
+| **Tests** — mirrors the main packages, plus `support/` for the signer and Testcontainers bases | [`src/test/java/dev/payments/iso20022/`](src/test/java/dev/payments/iso20022/) |
+| **ADRs** — indexed, one sentence each | [`docs/adr/README.md`](docs/adr/README.md) |
+| **Architecture** — data flow, data model, failure-mode table, non-functional targets | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| **Testing** — claim-to-test map, determinism notes, known gaps | [`docs/testing.md`](docs/testing.md) |
+| **Security** — threat model and accepted residual risk | [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) |
+| **Performance** — method, every run, cold start, durability | [`docs/performance.md`](docs/performance.md) |
+| **CI** — the workflow behind the badge | [`.github/workflows/verify.yml`](.github/workflows/verify.yml) |
+| **Backlog and build log** — every open defect, and how the repo got here | [`TASKS.md`](TASKS.md), [`PROGRESS.md`](PROGRESS.md) |

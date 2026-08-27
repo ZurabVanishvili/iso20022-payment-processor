@@ -139,7 +139,6 @@ startup invariant that refuses to boot if the last two could invert. The argumen
 alternative that was rejected, and one measured case where those bounds do **not** hold are in
 [ADR 0008](adr/0008-claim-transaction-held-across-the-kafka-publish.md).
 
-
 ### 4.2b Terminal status sweeper
 
 Deciding when an instruction is finished is **not** done inside the claiming transaction, and it is
@@ -332,8 +331,9 @@ transaction, which is why an exhausted message can never block the queue.
 Targets for a single application instance limited to 4 vCPU / 4 GiB, against Postgres and Kafka in
 the same `docker compose` stack, with a signed `pain.001` containing 2 `PmtInf` blocks.
 
-**These are design targets, and the throughput one has not been met on the hardware available.** The
-run recorded in `README.md` was made on a 2-logical-CPU host sharing those two cores with the
+**These are design targets, and four of them have not been met on the hardware available.** Every
+measurement, its method and its environment are in [`performance.md`](performance.md); the summary is
+that the run was made on a 2-logical-CPU host sharing those two cores with the
 database, the broker, the tracing UI and the load generator; it reached 133 req/s at p99 176 ms with
 zero errors, and at 300 req/s the service shed load with `429` rather than degrading. The target
 below is deliberately left at 500 req/s: restating a target to match whichever machine was available
@@ -341,12 +341,12 @@ is how a number stops meaning anything.
 
 | Target | Value | How it is proven |
 |---|---|---|
-| Ingest throughput | ≥ 500 req/s sustained for 5 minutes | committed load-test script; results table in `README.md` |
+| Ingest throughput | ≥ 500 req/s sustained for 5 minutes | committed load-test script; results table in [`performance.md`](performance.md) |
 | Ingest latency | p99 < 200 ms, p50 < 40 ms | same run |
 | Error rate under target load | 0 non-2xx responses other than deliberate `429` | same run |
-| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s | timed smoke test in the gate |
+| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s. **Re-measured 2026-08-27: 40 s, 31 s, 33 s — median 33 s, missed by ~10 %.** Left as written rather than restated to 33 s; the host was running five unrelated containers and the spread across sessions (22 s to 46 s on the same unchanged compose file) is Docker Desktop state, not this code | `scripts/cold-start.sh`, which also asserts every declared healthcheck reaches healthy |
 | Relay throughput | ≥ 1 000 events/s, single instance, batch 100, poll 200 ms | load-test tail measurement |
-| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load. **Measured 30.2 s — see `README.md` run D.** Was 153 s until T019 made the relay pipeline its sends (64 → 488 events/s in isolation, `records-per-request-avg` 1.00 → 3.83). The publish mechanism is no longer the constraint; the residual is two cores shared between ingest and the relay. Still missed by ~15×, and left as written | metric `payments.outbox.publish_lag` |
+| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load. **Measured 30.2 s — see [`performance.md`](performance.md) run D.** Was 153 s until T019 made the relay pipeline its sends (64 → 488 events/s in isolation, `records-per-request-avg` 1.00 → 3.83). The publish mechanism is no longer the constraint; the residual is two cores shared between ingest and the relay. Still missed by ~15×, and left as written | metric `payments.outbox.publish_lag` |
 | Durability | zero lost or half-written instructions under `docker kill` mid-load | dedicated durability test |
 | Max request body | 1 MiB | rejected with `413` above the cap |
 | Admission concurrency | 256 permits, 50 ms acquire timeout | `429` beyond it |
