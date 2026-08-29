@@ -26,6 +26,12 @@ public record RelayProperties(
         Duration backoffBase,
         Duration backoffCap) {
 
+    /**
+     * The share of the transaction a batch may spend publishing. The rest is
+     * {@link #blockingHeadroom()}, which exists because the budget is only checked between sends.
+     */
+    private static final int BUDGET_PERCENT = 70;
+
     public RelayProperties {
         if (topic == null || topic.isBlank()) {
             throw new IllegalArgumentException("iso20022.relay.topic must be set");
@@ -50,5 +56,29 @@ public record RelayProperties(
 
     public int transactionTimeoutSeconds() {
         return Math.toIntExact(transactionTimeout.toSeconds());
+    }
+
+    /**
+     * How long one batch may spend publishing before it stops and commits what it has.
+     *
+     * <p>Derived from the transaction timeout rather than configured beside it, so the two cannot
+     * drift apart. The remaining 30% is {@link #blockingHeadroom()}.
+     */
+    public Duration batchBudget() {
+        return transactionTimeout.multipliedBy(BUDGET_PERCENT).dividedBy(100);
+    }
+
+    /**
+     * What is left of the transaction after the batch budget is spent - and therefore the hard
+     * ceiling on any single blocking call the producer can make.
+     *
+     * <p>The budget is checked <em>between</em> sends, so a send issued one nanosecond inside the
+     * deadline still runs to completion. A batch can therefore last {@code batchBudget} plus one
+     * blocking call, and if that exceeds the transaction timeout the whole batch rolls back - taking
+     * every attempt count and backoff with it, which is the exact pathology the budget exists to
+     * prevent. {@code ProducerBlockingHeadroomCheck} enforces this at startup.
+     */
+    public Duration blockingHeadroom() {
+        return transactionTimeout.minus(batchBudget());
     }
 }

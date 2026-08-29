@@ -10,14 +10,18 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -128,6 +132,59 @@ class OutboxConcurrencyTest extends KafkaIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("strictly less than transaction-timeout")
                 .hasMessageContaining("pool starves");
+    }
+
+    @Test
+    void startupFailsIfTheProducerCouldBlockPastWhatTheBatchBudgetLeaves() {
+        // The sibling of the rule above, and the last gap in it. The budget is checked BETWEEN
+        // sends, so a send issued one nanosecond inside it still runs to completion - a batch can
+        // last batchBudget plus one blocking call. 5s of blocking against the 4.5s a 15s
+        // transaction leaves is an overrun, and an overrun rolls the whole batch back, discarding
+        // the attempt counts and backoff it had recorded.
+        assertThatThrownBy(
+                        () -> new ProducerBlockingHeadroomCheck(templateWithMaxBlockMs("5000"), productionTimeouts()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("max.block.ms")
+                .hasMessageContaining("roll the whole batch back");
+    }
+
+    @Test
+    void startupFailsWhenMaxBlockIsNotConfiguredAtAll() {
+        // Kafka's default is 60s - four times the entire transaction - so "unset" is the worst case
+        // rather than a neutral one, and must fail exactly like a bad value.
+        assertThatThrownBy(() -> new ProducerBlockingHeadroomCheck(
+                        new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(Map.of())), productionTimeouts()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("max.block.ms");
+    }
+
+    @Test
+    void theConfiguredProducerSatisfiesThatBoundInThisVeryContext() {
+        // Not a restatement of the two above: this asserts the value actually shipped in
+        // application.yml clears the bound, which is what makes the running context proof rather
+        // than the constructor being exercised with hand-made numbers.
+        assertThat(context.getBean(ProducerBlockingHeadroomCheck.class))
+                .as("the context started, so the check passed against the real configuration")
+                .isNotNull();
+    }
+
+    private static RelayProperties productionTimeouts() {
+        return new RelayProperties(
+                TOPIC,
+                100,
+                Duration.ofMillis(200),
+                Duration.ofSeconds(15),
+                Duration.ofSeconds(8),
+                5,
+                Duration.ofSeconds(1),
+                Duration.ofSeconds(60));
+    }
+
+    private static KafkaTemplate<String, byte[]> templateWithMaxBlockMs(String value) {
+        // Never used to create a producer - the check only reads the configuration map - so no
+        // broker is contacted and no serializers are needed.
+        return new KafkaTemplate<>(
+                new DefaultKafkaProducerFactory<>(Map.of(ProducerConfig.MAX_BLOCK_MS_CONFIG, value)));
     }
 
     private int drainWithPublisher() {

@@ -189,11 +189,13 @@ public class OutboxPublisher {
     /**
      * How long this batch may spend publishing before it stops and commits what it has.
      *
-     * <p>Derived from the transaction timeout rather than configured separately, so the two cannot
-     * drift apart. The margin leaves room for the commit itself.
+     * <p>Derived from the transaction timeout by {@link RelayProperties#batchBudget()} rather than
+     * configured separately, so the two cannot drift apart. The margin it leaves is
+     * {@link RelayProperties#blockingHeadroom()}, which is what bounds the producer's own blocking
+     * calls - see {@code ProducerBlockingHeadroomCheck}.
      */
     private java.time.Duration batchBudget() {
-        return properties.transactionTimeout().multipliedBy(70).dividedBy(100);
+        return properties.batchBudget();
     }
 
     /**

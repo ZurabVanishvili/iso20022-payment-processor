@@ -170,9 +170,15 @@ wrong place.
 
 The warm-up is best effort: if the broker is down at start-up it logs and gives up, and the relay pays
 the cost on its first poll exactly as before. Making readiness depend on the broker would be the
-coupling ADR 0001 exists to remove. **T026 remains open** — `max.block.ms` is still unasserted against
-the relay transaction timeout, and a warm client makes that far less likely to bite without making it
-bounded.
+coupling ADR 0001 exists to remove.
+
+**That same measurement then set `max.block.ms` (T026).** The phase breakdown above is what made the
+value a decision rather than a guess: metadata resolution against a just-started broker is the 2.35 s,
+and `max.block.ms` is exactly the property that bounds it. The ceiling is 4.5 s — what the 10.5 s batch
+budget leaves inside a 15 s transaction, since the budget is only checked *between* sends — so the
+value is **4 s**, and `ProducerBlockingHeadroomCheck` refuses to start if the arithmetic ever stops
+holding. Three consecutive full suite runs with it in place: 157 tests, 0 failures, 0 errors, and no
+send ever hit the 4 s bound.
 
 ## Durability under `docker kill`
 

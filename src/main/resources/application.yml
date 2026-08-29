@@ -55,6 +55,21 @@ spring:
         # a slow broker must fail the batch rather than hold connections until the pool starves.
         delivery.timeout.ms: 8000
         request.timeout.ms: 4000
+        # How long send() ITSELF may block - on topic metadata, or on buffer space - before it
+        # throws. Kafka's default is 60s, four times the whole relay transaction, and leaving it
+        # there was the last unasserted way a batch could outlive its transaction.
+        #
+        # The ceiling is not the transaction timeout but what the batch budget leaves. The budget is
+        # checked BETWEEN sends, so a send issued one nanosecond inside it still runs to completion:
+        #
+        #     batch budget 10.5s  +  max.block.ms  <  transaction-timeout 15s
+        #     => max.block.ms < 4.5s
+        #
+        # 4s against a measured worst case of 2.35s - the cold metadata fetch for a topic being
+        # auto-created on a just-started broker, timed by KafkaClientWarmUp. In production that cost
+        # is paid by the warm-up before the relay ever sends. ProducerBlockingHeadroomCheck refuses
+        # to start if this and the budget ever stop adding up.
+        max.block.ms: 4000
         linger.ms: 5
 
   flyway:

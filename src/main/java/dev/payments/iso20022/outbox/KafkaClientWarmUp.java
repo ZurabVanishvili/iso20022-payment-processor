@@ -73,6 +73,14 @@ public class KafkaClientWarmUp {
                 .start(this::warmUp);
     }
 
+    private static long millisSince(long fromNanos) {
+        return Duration.ofNanos(System.nanoTime() - fromNanos).toMillis();
+    }
+
+    private static long millisBetween(long fromNanos, long toNanos) {
+        return Duration.ofNanos(toNanos - fromNanos).toMillis();
+    }
+
     /**
      * Package-private and synchronous so a test can assert what it accomplished rather than race it.
      * Production never calls this directly.
@@ -84,11 +92,13 @@ public class KafkaClientWarmUp {
             // require a reachable broker.
             Producer<String, byte[]> producer =
                     kafkaTemplate.getProducerFactory().createProducer();
+            long producerBuiltAt = System.nanoTime();
 
             // Forces the topic metadata fetch that the first send would otherwise pay for, bounded
             // by max.block.ms. Deliberately not a send: warming must not put a record on a topic a
             // consumer is reading.
             producer.partitionsFor(properties.topic());
+            long metadataFetchedAt = System.nanoTime();
 
             // The AdminClient round trip. Null when observation is off, since nothing would ask for
             // a cluster id in that case.
@@ -98,9 +108,12 @@ public class KafkaClientWarmUp {
             }
 
             log.info(
-                    "Kafka client warm: producer built, metadata for {} fetched, cluster id resolved in {} ms",
+                    "Kafka client warm in {} ms: producer {} ms, metadata for {} {} ms, cluster id {} ms",
+                    millisSince(startedAt),
+                    millisBetween(startedAt, producerBuiltAt),
                     properties.topic(),
-                    Duration.ofNanos(System.nanoTime() - startedAt).toMillis());
+                    millisBetween(producerBuiltAt, metadataFetchedAt),
+                    millisSince(metadataFetchedAt));
         } catch (org.springframework.kafka.KafkaException | org.apache.kafka.common.KafkaException e) {
             // The same pair OutboxPublisher catches, and for the same reason: a producer can fail
             // through either the Spring wrapper or the client's own type. Checkstyle forbids

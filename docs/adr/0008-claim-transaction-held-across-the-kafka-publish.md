@@ -42,6 +42,7 @@ be configured into contradicting one another:
 | Batch budget, checked before every send and every await | `OutboxPublisher.batchBudget()`, **derived** as 70 % of the transaction timeout | 10.5 s |
 | Producer delivery timeout | `spring.kafka.producer.properties.delivery.timeout.ms` | 8 s |
 | Startup invariant | `RelayProperties` constructor **refuses to start** if `publish-timeout >= transaction-timeout` | — |
+| Startup invariant | `ProducerBlockingHeadroomCheck` **refuses to start** if `max.block.ms >= blockingHeadroom` | — |
 | Connection-leak alarm | `spring.datasource.hikari.leak-detection-threshold`, set *above* the delivery timeout so a slow broker reads as a publish failure and not as a stream of false leak warnings | 30 s |
 
 Two further properties matter and are easy to miss:
@@ -123,10 +124,25 @@ what stops one poison message blocking the queue.
    poll exactly as it did before - nothing is worse for having tried. It is also gated on
    `iso20022.relay.enabled`, so a process with the relay switched off never reaches for a broker.
 
-   **`max.block.ms` remains unasserted against the transaction timeout** (T026). Warming the client
-   makes it far less likely to bite, since metadata is already resolved before the relay ever sends,
-   but "less likely" is not a bound, and the invariant is still the one relationship in this design
-   that is not enforced at startup.
+   **`max.block.ms` is now asserted too** (T026), and working out against what turned the loose
+   version of that rule into the right one. The ceiling is not the transaction timeout: the budget is
+   checked *between* sends, so a send issued one nanosecond inside it still runs to completion, and a
+   batch can last `batchBudget` plus one blocking call.
+
+   ```
+   batchBudget (10.5 s)  +  max.block.ms  <  transaction-timeout (15 s)
+   =>  max.block.ms  <  4.5 s
+   ```
+
+   Set to **4 s** against a measured worst case of **2.35 s** — the cold metadata fetch for a topic
+   being auto-created on a just-started broker, timed by `KafkaClientWarmUp`'s own phase breakdown
+   (producer 523 ms, metadata 2,348 ms, cluster id 357 ms). `ProducerBlockingHeadroomCheck` refuses to
+   start if the two ever stop adding up, and refuses equally when the property is **absent**, because
+   Kafka's 60 s default is four times the whole transaction — "unconfigured" is the worst case here,
+   not a neutral one.
+
+   With that, every way a batch can outlive its transaction is bounded at startup rather than in a
+   comment.
 
 ## Alternative: publish outside the transaction, behind an in-flight lease
 
