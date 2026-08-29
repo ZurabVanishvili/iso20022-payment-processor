@@ -1294,3 +1294,51 @@ this design not enforced at startup.
 
 Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 154 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
 coverage met.
+
+## 2026-08-29 - T026: the last unasserted way a batch could outlive its transaction
+
+The task said "assert `max.block.ms` below the relay transaction timeout". Working it through, that is
+not the rule - it is a looser rule that happens to look right.
+
+`OutboxPublisher` checks its deadline **between** sends. A send issued one nanosecond inside the budget
+still runs to completion, so a batch can last `batchBudget` plus one blocking call:
+
+    batchBudget 10.5s  +  max.block.ms  <  transaction-timeout 15s   =>   max.block.ms < 4.5s
+
+Not 15 s. Overrunning is not a slow batch, it is a lost one: the transaction times out on its next
+statement and the whole batch rolls back, discarding every attempt count and backoff it recorded -
+exactly the pathology `batchBudget()` exists to prevent. Leaving this gap open made the other two
+bounds read stronger than they were.
+
+`RelayProperties` now owns both halves, `batchBudget()` and `blockingHeadroom()`, so the 70 %
+multiplier exists in one place instead of being duplicated in `OutboxPublisher`, and the two startup
+invariants read as one rule rather than two coincidences.
+
+**The value was measured, not guessed** - which is what the AC asked for and what made it a decision.
+`KafkaClientWarmUp`'s log line was split by phase to get the number:
+
+    producer 523 ms  |  metadata 2,348 ms  |  cluster id 357 ms
+
+against a topic being auto-created on a just-started broker. Metadata is exactly what `max.block.ms`
+bounds, so **4 s** - 1.7x the measured worst case, inside the 4.5 s ceiling. In production the warm-up
+from T025 pays that cost before the relay ever sends; the bound is there for the case where it did not.
+
+An **absent** `max.block.ms` fails the check too. Kafka's default is 60 s, four times the entire
+transaction, so "unconfigured" is the worst case rather than a neutral one, and failing on absence is
+what forces the value to be chosen rather than inherited.
+
+Two things the project's own gates caught, both improvements:
+
+- SpotBugs' `CT_CONSTRUCTOR_THROW`: a constructor that throws on a non-final class leaves a partially
+  constructed object reachable through a subclass finalizer. `CertificateTrustValidator` had already
+  answered this by being final; so is this. No suppression.
+- Three consecutive full runs were required by the AC, and they are what proved the value safe: 157
+  tests, 0 failures, 0 errors each, and no send hit the 4 s bound in any of them.
+
+One failure seen along the way and **not** caused by this change, recorded rather than quietly re-run:
+a context failed to load with `pki/trust-anchors.pem does not exist` - a `clean` racing a
+not-yet-exited surefire JVM on Windows. `ProducerBlockingHeadroomCheck` never rejected anything in that
+run; it was checked before drawing the conclusion.
+
+With this, every way a batch can outlive its transaction is bounded at startup rather than in a
+comment. ADR 0008's risk section is updated to say so.

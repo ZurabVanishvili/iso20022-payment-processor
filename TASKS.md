@@ -399,7 +399,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       thread carries an uncaught handler so an unexpected failure is logged rather than printed to
       stderr by the JVM's default handler on a thread nobody joins.
 
-- [ ] T026 (deps: T025) Assert `max.block.ms` below the relay transaction timeout at startup
+- [x] T026 (deps: T025) Assert `max.block.ms` below the relay transaction timeout at startup
       `RelayProperties` already refuses to start if `publish-timeout >= transaction-timeout`, because
       a publish that can outlive its transaction starves the connection pool. `max.block.ms` is the
       one remaining producer setting that can do exactly that and it is **not** asserted anywhere: at
@@ -413,6 +413,29 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       `startupFailsIfPublishTimeoutCouldOutliveItsTransaction`
       AC: the value chosen does not make the Testcontainers suite flaky - a first send against a
       just-started broker on a loaded host must not routinely exceed it. Measure before choosing.
+      **Done 2026-08-29, and the bound turned out to be tighter than this task assumed.** "Below the
+      transaction timeout" is not the rule. `OutboxPublisher` checks its deadline *between* sends, so
+      a send issued one nanosecond inside the budget still runs to completion and a batch can last
+      `batchBudget` plus one blocking call:
+          batchBudget 10.5s + max.block.ms < transaction-timeout 15s  =>  max.block.ms < 4.5s
+      `RelayProperties` now owns both halves - `batchBudget()` and `blockingHeadroom()` - so the 70 %
+      multiplier exists once instead of being duplicated in `OutboxPublisher`, and the two startup
+      invariants read as one rule.
+      **Measured before choosing, as the AC demanded.** `KafkaClientWarmUp`'s log was split by phase
+      to get it: producer 523 ms, **metadata 2,348 ms**, cluster id 357 ms, against a topic being
+      auto-created on a just-started broker. Metadata is precisely what `max.block.ms` bounds, so 4 s
+      gives 1.7x the measured worst case and clears the 4.5 s ceiling. In production the warm-up pays
+      that cost before the relay ever sends.
+      AC (not flaky) - **met**: three consecutive `./mvnw -B clean verify` runs, 157 tests, 0 failures,
+      0 errors each, and no send hit the 4 s bound in any of them.
+      An **absent** `max.block.ms` fails the check too, deliberately: Kafka's 60 s default is four
+      times the whole transaction, so "unconfigured" is the worst case rather than a neutral one.
+      SpotBugs' `CT_CONSTRUCTOR_THROW` objected to a throwing constructor on a non-final class -
+      correctly, and `CertificateTrustValidator` had already answered it the same way. The class is
+      final.
+      One failure seen during the runs and **not** caused by this change: a context failed to load
+      with `pki/trust-anchors.pem does not exist`, a `clean` racing a not-yet-exited JVM on Windows.
+      The check never rejected anything in that run.
 
 - [ ] T027 (deps: none) Decide whether `spring-boot-starter-data-jpa` still earns its place
       There is no `@Entity` in this repository. Every statement is hand-written SQL over
