@@ -1342,3 +1342,34 @@ run; it was checked before drawing the conclusion.
 
 With this, every way a batch can outlive its transaction is bounded at startup rather than in a
 comment. ADR 0008's risk section is updated to say so.
+
+## 2026-08-30 - T028: "no bare 500s" is now true for failures nobody foresaw
+
+`CLAUDE.md` section 3 says "No bare 500s, no stack traces on the wire". The second half always held.
+The first held only for failures somebody had anticipated: `ApiExceptionHandler` named eleven of them,
+and anything else fell through to Spring's default error handling and came back as
+`{"timestamp","status","error","path"}` - a second error shape for a client to parse, in the one case
+where it has least to go on.
+
+`ProblemType.INTERNAL_ERROR` and a catch-all close it. Two decisions worth recording:
+
+**The detail is fixed text, not the exception's message.** An unhandled failure is precisely when
+internals are most interesting and least safe to publish - a SQL fragment, a JDBC URL, a file path.
+The test throws a message containing `jdbc:postgresql://secret-host/payments` and asserts the response
+carries neither it, nor the class name, nor a stack frame, nor `dev.payments`.
+
+**The ordering risk is handled by scoping, not by luck.** This task was deliberately not bundled with
+the 503 work because a catch-all in this advice can reorder Spring MVC's own 415 and 405 handling, and
+turning three correct responses into one wrong one is a worse regression than the defect being fixed.
+Two things prevent it: the advice is now scoped to `dev.payments.iso20022`, so it cannot claim an
+actuator or springdoc failure and relabel it in this API's vocabulary; and Boot's
+`ProblemDetailsExceptionHandler` is registered at `@Order(0)` while this advice is unordered and
+therefore `LOWEST_PRECEDENCE`. The second is a claim about resolution order, so it is asserted rather
+than reasoned about - `InternalErrorTest` pins 415, 405 and actuator in the same context as the
+catch-all. **405 had no coverage at all before this.**
+
+The controller that throws is `@Import`ed into that one context rather than component-scanned, so no
+other test in the suite gains a route that explodes.
+
+Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 162 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
+coverage met.

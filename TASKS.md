@@ -457,7 +457,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: if swapped, the full suite passes unchanged except for the one test that asserts the JPA
       property, and cold start is re-measured
 
-- [ ] T028 (deps: T004) A problem document for every unexpected exception, so "no bare 500s" is true
+- [x] T028 (deps: T004) A problem document for every unexpected exception, so "no bare 500s" is true
       `CLAUDE.md` §3 says "No bare 500s, no stack traces on the wire". The second half holds -
       `server.error.include-stacktrace` is at its `never` default and nothing derived from an
       exception reaches the wire. The first half does not: `ApiExceptionHandler` maps every *known*
@@ -474,6 +474,28 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: the existing `415` (`rejectsAJsonContentType`), `405` and Bean Validation `400` responses
       are unchanged - asserted, not assumed
       AC: the exception is logged at ERROR with the correlation id, once, and not rethrown
+      **Done 2026-08-30.** `ProblemType.INTERNAL_ERROR` (`urn:...:internal-error`, 500) and a
+      `@ExceptionHandler(Exception.class)` on `ApiExceptionHandler`. Its `detail` is fixed text, not
+      the exception's message: an unhandled failure is exactly when internals are most interesting
+      and least safe to publish. Asserted by throwing a message containing a JDBC URL and checking the
+      body carries neither it, nor the class name, nor a stack frame, nor `dev.payments`.
+      The ordering risk this task was written around is handled by **scoping rather than luck**. The
+      advice is now `@RestControllerAdvice(basePackages = "dev.payments.iso20022")`, so a catch-all
+      cannot claim an actuator or springdoc failure and relabel it in this API's vocabulary. Boot's
+      `ProblemDetailsExceptionHandler` sits at `@Order(0)` and this advice is unordered, therefore
+      `LOWEST_PRECEDENCE`, so 415 and 405 are answered before the catch-all is consulted.
+      AC (415/405/400 unchanged) - **met, asserted rather than assumed**:
+      `InternalErrorTest.anUnsupportedMediaTypeIsStill415AndNot500` and `.aWrongMethodIsStill405AndNot500`
+      pin the two in the same context as the catch-all, plus `.actuatorIsNotThisApiAndDoesNotAnswerInItsVocabulary`.
+      The Bean Validation 400 stays covered by
+      `InstructionStatusQueryTest.aMsgIdLongerThanMax35TextIsRejectedBeforeTheDatabase`. 405 had no
+      coverage at all before this.
+      AC (logged once, ERROR, correlation id, not rethrown) - met. This is the only handler that logs
+      a stack, because it is the only one where the stack is the entire diagnostic; every other
+      failure here is a client's fault and fully described by its type. The correlation id is in the
+      MDC and on the response, so "500, correlation id X" leads straight to the line.
+      The exploding controller is `@Import`ed into that one context, not component-scanned, so no
+      other test in the suite gains a route that throws.
 
 - [x] T032 (deps: T029) Verify `scripts/verify-readme.sh` end to end on a host that is not exhausted
       The README's quick start is now `docker compose up -d --build --wait`, and each command in it was
