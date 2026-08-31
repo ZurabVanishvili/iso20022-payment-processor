@@ -1373,3 +1373,48 @@ other test in the suite gains a route that explodes.
 
 Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 162 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
 coverage met.
+
+## 2026-08-31 - T020: the 413 was right all along; Tomcat answered first
+
+`PaymentInstructionController` checks `Content-Length` against the cap before reading a byte, and that
+check was correct. It simply never got the chance.
+
+Tomcat defaults to `continueResponseTiming=IMMEDIATELY` - it answers `100 Continue` as soon as it has
+parsed the request headers, **before any application code runs**. `curl` sets `Expect: 100-continue`
+by default for bodies over 1 KiB, so the ordinary case was: server sees a 2 MiB `Content-Length` it has
+already decided to reject, says "go ahead", the client streams two megabytes, and the exchange stalls.
+That is also why `curl -H 'Expect:'` had returned the right answer all along and plain `curl` had not -
+the evidence in the original task pointed at the handshake, and the handshake is where it was.
+
+**Reproduced before fixing**, over a raw socket, sending headers and no body at all:
+
+    HTTP/1.1 100
+
+One line, the whole bug. It is now the regression test. A raw socket rather than an HTTP client
+because the assertion is about the *first* bytes the server writes, and every client library hides the
+handshake behind its own timeout and retry behaviour - `java.net.http` included.
+
+`ExpectContinueTiming` sets `ON_REQUEST_BODY_READ`, deferring the acknowledgement until
+`getInputStream().read()` is first called. The oversized path throws before that, so the client's
+first answer is the `413` itself. Spring Boot does not expose the setting as a `server.tomcat.*`
+property, hence a connector customizer; the protocol cast is guarded so an unexpected handler type
+leaves the server booting rather than failing over a 100-continue nicety.
+
+Verified end to end with the tool that found it, against the compose stack:
+
+| 2 MiB body via `curl` | before | after |
+|---|---|---|
+| bytes uploaded | 2,097,152 | **0** |
+| outcome | deadlock until client timeout | **413 + problem document in 0.2 s** |
+
+And the regression that mattered more than the fix: deferring the acknowledgement is exactly what a
+*valid* request depends on. The 7.4 KB signed example - over curl's 1 KiB Expect threshold, so it uses
+the same handshake - returns `202` with all 7,452 bytes uploaded in 0.31 s. The chunked test is
+unchanged and still passes.
+
+**The backlog is now down to T027 alone**, which is a decision rather than a defect: whether
+`spring-boot-starter-data-jpa` earns its place with no `@Entity` in the repository. That one is the
+author's to make, because either answer changes what `CLAUDE.md` section 3 should say.
+
+Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 163 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
+coverage met.

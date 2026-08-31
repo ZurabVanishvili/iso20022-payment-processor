@@ -184,7 +184,7 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: `OutboxPublisher` still records exactly one lag sample per published event, and none for a
       failed one — `PublishLagTest` must keep passing unchanged
 
-- [ ] T020 (deps: T012) Reject an oversized body at `Expect: 100-continue` instead of acknowledging it
+- [x] T020 (deps: T012) Reject an oversized body at `Expect: 100-continue` instead of acknowledging it
       Found while exercising the 413 path by hand against the compose stack. `curl` sends
       `Expect: 100-continue` by default for bodies over 1 KiB. The service answers `100 Continue` to a
       request whose `Content-Length` header already exceeds `iso20022.ingest.max-payload-size`, then
@@ -201,6 +201,29 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       client that can be told to expect-continue
       AC: the chunked case (no `Content-Length`) keeps its current bounded-read behaviour and its
       existing 10 MB test
+      **Done 2026-08-31. The defect was Tomcat's, not this code's.** Tomcat defaults to
+      `continueResponseTiming=IMMEDIATELY`: it answers `100 Continue` as soon as it has parsed the
+      request headers, *before any application code runs*. So the `Content-Length` check in
+      `PaymentInstructionController` was correct and simply never got the chance - which is exactly
+      why `curl -H 'Expect:'` returned the right answer and plain `curl` did not.
+      Reproduced first, over a raw socket, sending headers and **no body at all**: the server replied
+      `HTTP/1.1 100`. That is the whole bug in one line, and it is now the regression test.
+      `ExpectContinueTiming` sets `ON_REQUEST_BODY_READ`, so the acknowledgement waits until
+      `getInputStream().read()` is first called. The oversized path throws before that, so the
+      client's first answer is the `413`. Not a `server.tomcat.*` property in Spring Boot, hence a
+      connector customizer; the protocol cast is guarded so an unexpected handler type leaves the
+      server booting normally rather than failing over a 100-continue nicety.
+      AC (final response before any body) - **met**, and verified end to end with the tool that found
+      it. Against the compose stack, a 2 MiB body:
+          before: streamed 2 MiB, then deadlocked until the client timed out
+          after:  status=413  uploaded=0 bytes  time=0.2s, with the payload-too-large problem document
+      AC (integration test drives the handshake) - met, raw socket rather than an HTTP client:
+      `HttpURLConnection`/`RestTemplate` will not do it, and even `java.net.http` hides the 100 behind
+      its own timeout behaviour. The socket asserts on the first bytes the server writes.
+      AC (chunked unchanged) - met: `rejectsAnOversizedChunkedBodyWithoutBufferingItAll` passes
+      unchanged, and the under-cap path was re-checked by hand because deferring the acknowledgement
+      is exactly what a valid request depends on - the 7.4 KB signed example, which is over curl's
+      1 KiB Expect threshold, returns `202` with all 7,452 bytes uploaded in 0.31s.
 
 - [x] T021 (deps: T002) Fix the Kafka healthcheck, which has never passed
       Found while exercising a broker outage by hand. The healthcheck is
