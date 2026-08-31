@@ -64,10 +64,12 @@
          its own to SELECT-then-INSERT would reintroduce the race the constraint removes.
 
          So there is no @Entity in this repository, and this starter is therefore carrying
-         Hibernate for two things only: the JpaTransactionManager, and ddl-auto=validate as a
-         guard against schema drift - which, with no entities to validate, currently guards
-         nothing. That is honest rather than tidy; T027 records the question of dropping to
-         spring-boot-starter-jdbc and what it would cost. -->
+         Hibernate for two things only: the JpaTransactionManager, and ddl-auto=validate - which,
+         with no entities to validate, is a tripwire rather than an active guard. Flyway owning
+         every DDL statement and SchemaBaselineTest asserting the real schema are what actually
+         catch drift. ADR 0009 decides to keep this and says why removing it would trade a
+         measured ~70ms per context for a transaction manager swap underneath every durability
+         and concurrency guarantee in the repository. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-data-jpa</artifactId>

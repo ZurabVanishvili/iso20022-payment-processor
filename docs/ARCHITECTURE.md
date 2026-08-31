@@ -208,7 +208,12 @@ takes the conflict branch, and both callers receive `202`.
 
 ## 5. Data model
 
-Flyway owns the schema; `spring.jpa.hibernate.ddl-auto=validate` in every profile.
+Flyway owns the schema; `spring.jpa.hibernate.ddl-auto=validate` in every profile. Note that with no
+`@Entity` in the repository that setting validates an empty set and is a tripwire for the day one
+appears, not an active guard — drift is caught by Flyway owning every DDL statement and by
+`SchemaBaselineTest` asserting the real columns, constraints and partial indexes.
+[ADR 0009](adr/0009-keeping-jpa-for-the-transaction-manager-with-no-entities.md) explains why the
+dependency stays anyway.
 
 ### `payment_instruction`
 

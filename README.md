@@ -401,7 +401,7 @@ docker compose down
 
 ## Important engineering decisions
 
-Eight decisions where a competent engineer could reasonably have chosen otherwise. Each ADR states its
+Nine decisions where a competent engineer could reasonably have chosen otherwise. Each ADR states its
 context, the decision, the consequences, and the **alternatives that were rejected and why** — indexed
 with one-sentence summaries in [docs/adr/README.md](docs/adr/README.md).
 
@@ -414,6 +414,7 @@ with one-sentence summaries in [docs/adr/README.md](docs/adr/README.md).
 - [**Where the signature lives, and why it is not a BAH**](docs/adr/0006-signature-carried-in-supplementarydata-not-the-bah.md) — `pain.001` has no `Sgntr` element, and what this choice costs in interoperability
 - [**Which `pacs.008` fields are synthesised**](docs/adr/0007-synthesised-bank-side-fields-in-the-pacs008-mapping.md) — customer-to-bank in, bank-to-bank out, and why `422` at the boundary beats a dead letter later
 - [**Why the relay holds its transaction across the Kafka publish**](docs/adr/0008-claim-transaction-held-across-the-kafka-publish.md) — the one deliberate coupling, its three bounds, the measured case where they are not enough, and why the textbook refactor is still the wrong change here
+- [**Why the JPA starter stays although nothing uses it**](docs/adr/0009-keeping-jpa-for-the-transaction-manager-with-no-entities.md) — there is no `@Entity`, so `ddl-auto=validate` guards nothing; what actually guards the schema, and why the obvious cleanup is the wrong trade
 
 ## Known limitations
 
