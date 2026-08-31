@@ -36,7 +36,17 @@ public enum ProblemType {
     INSTRUCTION_NOT_FOUND("instruction-not-found", HttpStatus.NOT_FOUND, "No instruction with that MsgId"),
     INVALID_REQUEST("invalid-request", HttpStatus.BAD_REQUEST, "Request parameter is not acceptable"),
     INGEST_OVERLOADED("ingest-overloaded", HttpStatus.TOO_MANY_REQUESTS, "Ingest capacity is saturated"),
-    STORAGE_UNAVAILABLE("storage-unavailable", HttpStatus.SERVICE_UNAVAILABLE, "Instruction store is unavailable");
+    STORAGE_UNAVAILABLE("storage-unavailable", HttpStatus.SERVICE_UNAVAILABLE, "Instruction store is unavailable"),
+
+    /**
+     * The catch-all, and deliberately the least informative entry here.
+     *
+     * <p>Every other type names something the caller can act on. This one names a defect in this
+     * service, so its {@code detail} is fixed text: the exception that produced it may carry a SQL
+     * fragment, a JDBC URL or a file path, and none of that belongs on the wire. The correlation id
+     * already on the response is what ties a report to the log line that has the stack.
+     */
+    INTERNAL_ERROR("internal-error", HttpStatus.INTERNAL_SERVER_ERROR, "The request could not be processed");
 
     private static final String URN_PREFIX = "urn:iso20022-processor:problem:";
 

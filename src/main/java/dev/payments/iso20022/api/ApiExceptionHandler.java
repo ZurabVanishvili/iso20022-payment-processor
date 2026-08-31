@@ -29,8 +29,18 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  * Turns domain failures into RFC 9457 problem documents. Two rules hold throughout: nothing derived
  * from an exception's stack, class name or cause reaches the wire, and every response carries a
  * {@code type} from {@link ProblemType} so no endpoint can invent an ad-hoc error shape.
+ *
+ * <p>{@link #handleAnythingElse} closes that second rule for failures nobody foresaw. It is scoped to
+ * this application's own packages so it cannot claim an actuator or springdoc failure and relabel it
+ * as a payment problem - those endpoints are not this API and should not answer in its vocabulary.
+ *
+ * <p>Ordering matters and is not left to luck. Spring Boot's {@code ProblemDetailsExceptionHandler}
+ * is registered at {@code @Order(0)} and handles the framework's own exceptions - {@code 415} for an
+ * unsupported media type, {@code 405} for a wrong method. This advice is unordered, therefore
+ * {@code LOWEST_PRECEDENCE}, so those are answered before the catch-all here is ever consulted.
+ * {@code InternalErrorTest} asserts that, rather than trusting it.
  */
-@RestControllerAdvice
+@RestControllerAdvice(basePackages = "dev.payments.iso20022")
 public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
@@ -174,6 +184,28 @@ public class ApiExceptionHandler {
         return ResponseEntity.status(ProblemType.INGEST_OVERLOADED.status())
                 .header(HttpHeaders.RETRY_AFTER, "1")
                 .body(problem(ProblemType.INGEST_OVERLOADED, ProblemType.INGEST_OVERLOADED.title()));
+    }
+
+    /**
+     * Anything not named above.
+     *
+     * <p>{@code CLAUDE.md} forbids bare {@code 500}s, and until this existed the rule held only for
+     * failures that had been anticipated: an unforeseen {@code RuntimeException} fell through to
+     * Spring's default error handling and came back as
+     * {@code {"timestamp","status","error","path"}} - a second error shape a client would have to
+     * parse, for the one case where it has least information to work with.
+     *
+     * <p><strong>Logged at ERROR with the stack, answered without it.</strong> This is the only
+     * handler that logs a stack trace, because it is the only one where the stack is the entire
+     * diagnostic - every other failure here is a client's fault and fully described by its type. The
+     * correlation id is in the MDC and therefore on the log line, and it is already on the response,
+     * so a caller reporting "500, correlation id X" leads straight to it. Logged once and not
+     * rethrown: rethrowing would double-log it and change nothing.
+     */
+    @ExceptionHandler(Exception.class)
+    public ProblemDetail handleAnythingElse(Exception e) {
+        log.error("Unhandled exception; answering {}", ProblemType.INTERNAL_ERROR.type(), e);
+        return problem(ProblemType.INTERNAL_ERROR, ProblemType.INTERNAL_ERROR.title());
     }
 
     private static ProblemDetail problem(ProblemType type, String detail) {

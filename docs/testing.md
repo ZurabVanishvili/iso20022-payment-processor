@@ -56,6 +56,7 @@ pay the start-up cost again. Ryuk reaps them when the JVM exits.
 | Sends are issued before any is awaited, so the producer actually batches | `RelayThroughputTest.theProducerActuallyBatchesBecauseSendsAreIssuedBeforeBeingAwaited` — reads the producer's own `records-per-request-avg` |
 | **A crash between the broker acknowledgement and the marking commit republishes the event** | `CrashBetweenPublishAndMarkTest` — the window the whole at-least-once contract rests on |
 | **A database outage is a `503` problem document and never a bare `500`, and nothing uncommitted is acknowledged** | `StorageUnavailableTest` |
+| **Even an unforeseen failure is a problem document, and leaks nothing from the exception** | `InternalErrorTest` — which also pins the `415` and `405` that a catch-all most easily breaks |
 | Terminal status is delete-safe, idempotent and race-safe | `InstructionStatusSweeperTest.oneSentAndOneDeadLetteredIsPartiallyDeadLettered`, `.reRunningTheSweepChangesNothingAndAppendsNoHistory`, `.twoSweepersRacingProduceExactlyOneTransition`, `.theSweepDoesNotUseANotExistsPredicateOverOutboxStatus` |
 | No endpoint, log line or metric tag leaks payment data | `InstructionStatusQueryTest.theResponseCarriesNoPayloadAndNoPersonalData`, `ObservabilityTest.noMetricTagCarriesPaymentData`, `DeadLetterTest.theDlqEndpointShowsTheFailureHistoryAndNoPayload` |
 | A caller-supplied correlation id is honoured, and a hostile one is not | `ObservabilityTest.aCallerSuppliedCorrelationIdIsHonoured`, `.aLogInjectingCorrelationIdIsNeverPassedThrough` |

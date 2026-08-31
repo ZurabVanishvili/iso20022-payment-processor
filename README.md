@@ -206,6 +206,7 @@ reaches the wire.
 | 413 | `payload-too-large` | Over the 1 MiB cap |
 | 422 | `unmappable-instruction` | Schema-valid but cannot become a `pacs.008` (ADR 0007) |
 | 429 | `ingest-overloaded` | Admission control shed the request; `Retry-After` included |
+| 500 | `internal-error` | A defect in this service. Nothing from the exception reaches the wire; the `X-Correlation-Id` on the response ties it to the log line that has the stack |
 | 503 | `storage-unavailable` | The database could not be reached. **No `202` is ever returned for an instruction that did not commit**, so retrying is free |
 
 ## Concurrency
