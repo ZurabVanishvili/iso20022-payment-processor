@@ -460,15 +460,19 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       with `pki/trust-anchors.pem does not exist`, a `clean` racing a not-yet-exited JVM on Windows.
       The check never rejected anything in that run.
 
-- [ ] T027 (deps: none) Decide whether `spring-boot-starter-data-jpa` still earns its place
+- [x] T027 (deps: none) Decide whether `spring-boot-starter-data-jpa` still earns its place
       There is no `@Entity` in this repository. Every statement is hand-written SQL over
       `JdbcTemplate`, deliberately and for good reasons. So the JPA starter is carrying Hibernate for
       two things: the `JpaTransactionManager`, and `ddl-auto=validate` - which, with no entities to
       validate, currently guards nothing at all. A reviewer will notice, and the pom comment claiming
       "JPA carries the entity/read model" was simply false; it has been corrected to say this.
-      Dropping to `spring-boot-starter-jdbc` would remove Hibernate entirely and take roughly 2 s off
-      every context start (measured: EMF init 14:35:08.15 -> 14:35:10.26), which is not nothing
-      against a cold-start budget that is currently missed by 3 s.
+      **That cost estimate was wrong and is corrected here.** This task claimed dropping to
+      `spring-boot-starter-jdbc` would "take roughly 2 s off every context start". The 2 s was the
+      *first* EMF build on a degraded host - Hibernate's class loading for the whole JVM - and was
+      misread as a per-context cost. Re-timed on an idle host across the 11 contexts a full `verify`
+      builds: **median 0.07 s per context, max 1.51 s for the first, 2.3 s total across the entire
+      suite.** That correction matters because the number was the main argument for removing the
+      dependency.
       **It is not a free change, and that is why this is a task and not a commit.** `CLAUDE.md` §3
       mandates `spring.jpa.hibernate.ddl-auto=validate` in every profile; `ARCHITECTURE.md` §5
       repeats it; and `ApplicationBootstrapTest.hibernateSchemaManagementIsValidateOnly` asserts it.
@@ -479,6 +483,24 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       say what now guards against schema drift
       AC: if swapped, the full suite passes unchanged except for the one test that asserts the JPA
       property, and cold start is re-measured
+      **Decided 2026-08-31 by the author: keep it.** Recorded as
+      [ADR 0009](docs/adr/0009-keeping-jpa-for-the-transaction-manager-with-no-entities.md), which is
+      the first AC's "ADR justifying keeping Hibernate for the transaction manager alone".
+      The ADR does not pretend the setting is doing work it is not. With no `@Entity`,
+      `ddl-auto=validate` validates an empty set and guards nothing; what actually catches drift is
+      Flyway owning every DDL statement and `SchemaBaselineTest` asserting the real columns,
+      constraints and partial indexes. `ARCHITECTURE.md` §5 and the `pom.xml` comment now say that
+      instead of implying otherwise.
+      The reason to keep is the risk, not the cost: swapping to `spring-boot-starter-jdbc` replaces
+      `JpaTransactionManager` beneath *every* transaction boundary in the system - the ingest
+      transaction `DockerKillDurabilityIT` proves under SIGKILL, the relay claim
+      `CrashBetweenPublishAndMarkTest` and `OutboxConcurrencyTest` exercise, and the sweeper's guarded
+      update. Trading that for 70 ms per context is a bad deal, and it would mean editing
+      `ApplicationBootstrapTest` so a refactor passes.
+      Three alternatives rejected in the ADR, including the tempting cosmetic one: adding a token
+      `@Entity` so `validate` has something to check. An entity no code reads is dead weight that
+      looks like a read model, and it converts an honest gap into a guard that checks one
+      hand-maintained class.
 
 - [x] T028 (deps: T004) A problem document for every unexpected exception, so "no bare 500s" is true
       `CLAUDE.md` §3 says "No bare 500s, no stack traces on the wire". The second half holds -

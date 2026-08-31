@@ -1418,3 +1418,42 @@ author's to make, because either answer changes what `CLAUDE.md` section 3 shoul
 
 Gate: `./mvnw -B clean verify` -> BUILD SUCCESS, 163 tests, 0 failures, 0 Checkstyle, 0 SpotBugs,
 coverage met.
+
+## 2026-08-31 - T027: keep the JPA starter, and stop implying it does more than it does
+
+The author's decision: keep it. Recorded as ADR 0009, which is what T027's first acceptance criterion
+asked for - an ADR justifying keeping Hibernate for the transaction manager alone.
+
+**A number in this file's own backlog was wrong and is corrected.** T027 claimed dropping to
+`spring-boot-starter-jdbc` would "take roughly 2 s off every context start". Re-timed on an idle host
+across the 11 Spring contexts a full `verify` builds:
+
+| | |
+|---|---|
+| median per context | **0.07 s** |
+| maximum | 1.51 s - the first build, paying Hibernate's class loading for the whole JVM |
+| total across the entire suite | **2.3 s** |
+
+The original 2 s was that first build, on a degraded host, misread as a per-context cost. It mattered
+because it was the main argument for removing the dependency; corrected, the argument mostly
+evaporates.
+
+**The ADR does not defend the setting, it declassifies it.** With no `@Entity`,
+`spring.jpa.hibernate.ddl-auto=validate` validates an empty set and catches nothing. What actually
+guards the schema is Flyway owning every DDL statement and `SchemaBaselineTest` asserting the real
+columns, constraints and partial indexes. `ARCHITECTURE.md` §5 and the `pom.xml` comment now say that
+outright rather than leaving `validate` to look like the guard.
+
+The reason to keep is risk, not cost. Swapping to `spring-boot-starter-jdbc` replaces
+`JpaTransactionManager` beneath *every* transaction boundary in the system - the ingest transaction
+`DockerKillDurabilityIT` proves under SIGKILL, the relay claim `CrashBetweenPublishAndMarkTest` and
+`OutboxConcurrencyTest` exercise, the sweeper's guarded update. Those are the correctness argument of
+this repository. Trading that for 70 ms per context is a bad deal, and getting there would mean
+editing `ApplicationBootstrapTest` so that a refactor passes - the clearest available signal not to.
+
+Three alternatives are rejected in the ADR, including the tempting cosmetic one: adding a token
+`@Entity` so `validate` has something to validate. An entity no code reads is dead weight that looks
+like a read model, needs maintaining as migrations land, and converts an honest "this guards nothing"
+into a guard that checks one hand-written class. `CLAUDE.md` §1.6 forbids precisely that.
+
+**The backlog is now empty.** Every task T001-T032 is done.
