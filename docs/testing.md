@@ -52,6 +52,7 @@ pay the start-up cost again. Ryuk reaps them when the JVM exits.
 | A publish failure is retried with growing backoff and not reclaimed early | `DeadLetterTest.aFailedPublishRecordsAnAttemptAndSchedulesTheNextOne`, `.aRowIsNotReclaimedBeforeItsBackoffElapses`, `.backoffDoublesAndThenStopsAtTheCap` |
 | An exhausted row leaves the outbox for the DLQ, and does so once | `DeadLetterTest.afterTheLastAttemptTheRowMovesToTheDeadLetterTableAndLeavesTheOutbox`, `.deadLetteringIsIdempotent` |
 | One poison message never blocks the healthy rows in its batch | `DeadLetterTest.aPoisonRowNeverBlocksTheHealthyRowsBehindIt` |
+| An oversized body is refused before the client sends it | `PaymentInstructionIngestTest.anOversizedBodyIsRefusedBeforeTheClientIsInvitedToSendIt` — driven over a raw socket, because the assertion is about the *first* bytes the server writes and every HTTP client hides the handshake |
 | A batch stops before its transaction times out (ADR 0008) | `DeadLetterTest.aBatchStopsBeforeItsTransactionTimesOut`, `RelayThroughputTest.aBatchStillRespectsTheBudgetDerivedFromTheTransactionTimeout`, `OutboxConcurrencyTest.startupFailsIfPublishTimeoutCouldOutliveItsTransaction` |
 | Sends are issued before any is awaited, so the producer actually batches | `RelayThroughputTest.theProducerActuallyBatchesBecauseSendsAreIssuedBeforeBeingAwaited` — reads the producer's own `records-per-request-avg` |
 | **A crash between the broker acknowledgement and the marking commit republishes the event** | `CrashBetweenPublishAndMarkTest` — the window the whole at-least-once contract rests on |
@@ -133,10 +134,6 @@ this month from rotting against an API it no longer matches.
 
 Stated rather than left to be discovered:
 
-- **`Expect: 100-continue` on an oversized body** deadlocks instead of returning `413` promptly
-  (**T020**). The handler logic is right — `curl -H 'Expect:'` returns the correct problem document —
-  so the defect is in the 100-continue handshake, and it needs a client that can be told to
-  expect-continue in order to be tested at all.
 - **The relay throughput ratio test is host-sensitive** (**T022**, above).
 - **Ordering across `pacs.008` events is not tested because it is not guaranteed.** `SKIP LOCKED`
   trades global order for concurrent relays; consumers must be order-independent.

@@ -269,6 +269,40 @@ class PaymentInstructionIngestTest extends PostgresIntegrationTest {
     }
 
     @Test
+    void anOversizedBodyIsRefusedBeforeTheClientIsInvitedToSendIt() throws Exception {
+        // T020. curl sends `Expect: 100-continue` by default for bodies over 1 KiB, and a server
+        // that answers `100 Continue` to a Content-Length it has already decided to reject invites
+        // the client to stream megabytes it will then discard - the exact work the cap exists to
+        // avoid, and a stalled exchange while each end waits for the other.
+        //
+        // Driven over a raw socket rather than through an HTTP client because the assertion is about
+        // the FIRST bytes the server writes, and every client library hides the handshake behind its
+        // own retry and timeout behaviour. Nothing at all is sent after the headers: a correct server
+        // does not need the body to know the answer.
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.setSoTimeout(15_000);
+            String headers = "POST " + PATH + " HTTP/1.1\r\n"
+                    + "Host: localhost\r\n"
+                    + "Content-Type: application/xml\r\n"
+                    + "Content-Length: " + (2 * 1024 * 1024) + "\r\n"
+                    + "Expect: 100-continue\r\n"
+                    + "\r\n";
+            socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+
+            String status = readStatusLine(socket);
+
+            assertThat(status)
+                    .as(
+                            "answering 100 Continue here asks the client for a body already known to be too"
+                                    + " large; the refusal must come first. Server said: <%s>",
+                            status)
+                    .doesNotContain("100 Continue")
+                    .contains("413");
+        }
+    }
+
+    @Test
     void endpointIsDocumentedInOpenApi() throws Exception {
         var response = restTemplate.getForEntity("http://localhost:" + port + "/v3/api-docs", String.class);
 

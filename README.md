@@ -203,7 +203,7 @@ reaches the wire.
 | 401 | `certificate-expired` | Chains correctly, but outside its validity window |
 | 404 | `instruction-not-found` | No instruction with that `MsgId` |
 | 409 | `duplicate-message-id-payload-mismatch` | Same `MsgId`, different bytes. Both digests are returned |
-| 413 | `payload-too-large` | Over the 1 MiB cap |
+| 413 | `payload-too-large` | Over the 1 MiB cap. With `Expect: 100-continue` the refusal arrives **before** the body is sent, so an oversized request uploads nothing |
 | 422 | `unmappable-instruction` | Schema-valid but cannot become a `pacs.008` (ADR 0007) |
 | 429 | `ingest-overloaded` | Admission control shed the request; `Retry-After` included |
 | 500 | `internal-error` | A defect in this service. Nothing from the exception reaches the wire; the `X-Correlation-Id` on the response ties it to the log line that has the stack |
@@ -436,8 +436,6 @@ Said plainly, because scope honesty is worth more than a longer feature list.
 - **The DLQ is observable, not re-drivable.** You can diagnose a dead-lettered event; you cannot replay
   it from the API.
 - **No ordering guarantee across `pacs.008` events**, by design.
-- **`Expect: 100-continue` on an oversized body deadlocks** instead of returning `413` promptly. Known,
-  reproduced, and tracked as T020 — the handler is right, the handshake is not.
 - **The shipped XSDs come from third-party mirrors.** `iso20022.org` was unreachable from the build
   environment, so the ISO 20022 terms of use have not been read at the primary source.
   [`src/main/resources/xsd/NOTICE.md`](src/main/resources/xsd/NOTICE.md) records the exact URLs and
