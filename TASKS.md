@@ -624,3 +624,36 @@ One task per `/slice`. A task is done only when `./mvnw -B verify` exits 0.
       AC: no mock and no second process. `publishBatch()` is driven inside an outer transaction that
       is rolled back, which is precisely what a SIGKILL costs it: its uncommitted work - met by
       `CrashBetweenPublishAndMarkTest`
+
+- [ ] T033 (deps: T014) Admission control admits far more than the machine or the pool can carry
+      Found by re-running the load test on 2026-09-01 after T025/T026. Same script and same 150 req/s
+      that run D used; the service did not shed, it **wedged**, and never recovered.
+      634 of 11,265 requests succeeded. 7,237 timed out at the client's 60 s limit. 998 of 1,276
+      outbox rows were still `PENDING` when it ended. Sixteen minutes later PostgreSQL still showed
+      16 connections `idle in transaction / ClientRead`, longest 16m43s - the database had finished
+      the previous statement and was waiting for the *application* to send the next one, which never
+      came. Their last statements were `INSERT INTO payment_instruction` and `INSERT INTO
+      payment_outbox`: threads stuck inside the ingest transaction, holding a connection, never
+      reaching commit. Hikari agreed - `total=20, active=20, idle=0, waiting=236` - and logged 40
+      leak warnings, every one rooted at `PaymentInstructionController.submit -> InstructionRecorder`.
+      **Not a regression from recent work.** Every outbox row ended with `attempts = 0` and an empty
+      failure history, so T026's `max.block.ms` bound never fired once; T025, T028 and T020 touch
+      start-up and error paths only. The configuration involved is unchanged since T014.
+      **Leading explanation, untested.** `max-concurrent-ingests` is 256. On a two-core host that is
+      about 128x the carrier threads available to virtual threads and 13x the 20-connection pool, on
+      a path `ARCHITECTURE.md` §7 itself calls CPU-bound - the permit count is not sized against
+      anything real. `docker-compose.yml` now passes `INGEST_MAX_CONCURRENT` through so this can be
+      varied without a rebuild; the experiment itself could not be completed because the wedged
+      container reached a state where Docker reported `PID is zombie and can not be killed`.
+      AC: reproduce the wedge deliberately, at whatever rate this host requires, and capture
+      `pg_stat_activity` and the Hikari pool line as the failure signature - so the fix has something
+      to be measured against
+      AC: run the same load with the permit count below the connection pool size and record whether
+      the wedge disappears. If it does, the permit count is the defect; if it does not, the
+      hypothesis above is wrong and this task needs rewriting rather than closing
+      AC: whatever the cause, `max-concurrent-ingests` stops being a bare constant and is justified
+      against something measurable - cores, pool size, or a measured service time - with the
+      reasoning recorded where `AdmissionControl` can be read next to it
+      AC: `README.md` and `docs/performance.md` may claim graceful degradation again only when a run
+      demonstrates it at a stated rate on a stated host. Both now carry the counter-evidence instead
+

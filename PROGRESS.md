@@ -1457,3 +1457,53 @@ like a read model, needs maintaining as migrations land, and converts an honest 
 into a guard that checks one hand-written class. `CLAUDE.md` §1.6 forbids precisely that.
 
 **The backlog is now empty.** Every task T001-T032 is done.
+
+## 2026-09-01 - re-running the load test found something better than a new number
+
+The point of the re-run was to refresh a stale figure: run D's publish-lag p99 of 30.2 s predates both
+T025 and T026, so `docs/performance.md` was quoting a measurement of code that no longer exists.
+
+**No new number was obtained, and that is the honest outcome.** At the same 150 req/s run D used, the
+service did not shed load - it wedged, and never recovered. 634 of 11,265 requests succeeded, 7,237
+timed out at the client's 60 s limit, and 998 of 1,276 outbox rows were still `PENDING` at the end. A
+publish-lag percentile over that would be a number about nothing.
+
+The failure signature is precise, which is the useful part:
+
+```
+state                | wait_event | count | longest
+idle in transaction  | ClientRead |    16 | 00:16:43
+
+payments-pool - Connection is not available, request timed out
+(total=20, active=20, idle=0, waiting=236)
+```
+
+`idle in transaction / ClientRead` means PostgreSQL had finished the previous statement and was
+waiting for the *application* to send the next one - for sixteen minutes. Those threads were inside
+the ingest transaction, holding a connection, between `INSERT INTO payment_instruction` and their
+commit. Forty Hikari leak warnings, all rooted at
+`PaymentInstructionController.submit -> InstructionRecorder`.
+
+**The first thing checked was whether I had caused it.** Every outbox row from the run ended with
+`attempts = 0` and an empty failure history, so T026's `max.block.ms = 4000` never fired once - the
+bound most likely to misbehave under load is exonerated by the data rather than by argument. T025,
+T028 and T020 touch start-up and error paths only, and the configuration involved has been unchanged
+since T014.
+
+**The leading explanation is untested and is labelled that way.** `max-concurrent-ingests` is 256; on
+two cores that is ~128x the virtual-thread carriers and 13x the connection pool, on a path this
+repository itself calls CPU-bound. The experiment that would settle it - the same load with permits
+below the pool size - could not be completed: the wedged container reached a state where Docker
+reported `PID is zombie and can not be killed`. `docker-compose.yml` now passes
+`INGEST_MAX_CONCURRENT` through so the experiment can be run without a rebuild. T033.
+
+**A claim has been withdrawn.** `README.md` listed "graceful degradation under overload" among the
+targets met, and `docs/performance.md` said the service "degrades exactly as designed". Run C's clean
+shed at 300 req/s stands as a measurement, but it does not generalise and this run disproved the
+general form. Both documents now carry the counter-evidence, and the README's met-targets list no
+longer includes it.
+
+Environment, stated because it moved mid-run: three containers from an unrelated project started on
+this host partway through, taking it from five competing containers to eight. That makes the *rate* at
+which this appeared not worth quoting - but it does not explain a process that never recovers. A busy
+host produces slow responses, not a permanent wedge.
