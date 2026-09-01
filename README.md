@@ -276,8 +276,14 @@ Publish lag is `created_at` → `sent_at` per event, computed **by the database*
 run — the same values the `payments.outbox.publish_lag` timer records.
 
 **Targets currently met:** ingest latency (p99 176 ms against a 200 ms target, zero errors, run A);
-graceful degradation under overload (at 300 req/s it sheds with `429` and stays bounded rather than
-collapsing); durability under `docker kill`; 89 % line coverage (998 of 1,123) against an 80 % floor.
+durability under `docker kill`; 89 % line coverage (998 of 1,123) against an 80 % floor.
+
+**Graceful degradation under overload is no longer claimed.** Run C shed cleanly with `429` at
+300 req/s, and that measurement stands — but a re-run on 2026-09-01 at only 150 req/s, on a busier
+host, did not degrade: it **wedged**, with all 20 pool connections held by ingest transactions sitting
+`idle in transaction` for sixteen minutes and 236 threads queued behind them. The process never
+recovered. That is a real defect and it is tracked as **T033**, not smoothed over; see
+[docs/performance.md](docs/performance.md).
 
 **Targets currently missed, and left as written:** 500 req/s (reached 133 on two shared cores, and
 untested on the 4 dedicated vCPU the target assumes); publish-lag p99 under 2 s (**30.2 s**, improved

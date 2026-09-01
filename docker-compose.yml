@@ -99,6 +99,10 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
       TRUST_ANCHORS_PEM: file:/etc/payments/trust-anchors.pem
       PACS008_INSTRUCTING_AGENT_BIC: ${PACS008_INSTRUCTING_AGENT_BIC:-TESTBICXXXX}
+      # Admission control's permit count, passed through so it can be varied without a rebuild.
+      # It is the single most load-bearing number under overload and the compose stack had no way
+      # to change it.
+      INGEST_MAX_CONCURRENT: ${INGEST_MAX_CONCURRENT:-256}
     volumes:
       # TEST-ONLY trust anchors, so `docker compose up` works with nothing else installed. NOT A
       # PRODUCTION TRUST SET: the matching private key is committed to this repository, so anyone

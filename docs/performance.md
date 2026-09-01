@@ -96,13 +96,72 @@ That is untested here and is not claimed.
 
 - **Two cores, shared five ways.** Ingest is CPU-bound and competing with PostgreSQL, Kafka, Jaeger
   and a Gatling JVM that is itself doing real work.
-- **At 300 req/s the service degrades exactly as designed.** It did not fall over, thrash or start
-  timing out: 517 requests were shed with `429` and `Retry-After` while the rest were still served, and
-  the p99 for the accepted ones stayed bounded. That is admission control working, and it is a more
-  useful result than a number that happened to hit a target.
+- **At 300 req/s in run C the service shed cleanly.** 517 requests were refused with `429` and
+  `Retry-After` while the rest were still served, and the p99 for the accepted ones stayed bounded.
+  That measurement stands. **It does not generalise, and a later run disproved the general claim** —
+  see [Overload does not always degrade gracefully](#overload-does-not-always-degrade-gracefully) below.
 - **The shape is right.** At 133 req/s the distribution is tight — p50 9 ms, p99 176 ms, zero errors —
   which says the per-request cost is small and the ceiling here is core count, not a lock, a pool or a
   queue. Whether 4 dedicated vCPU reaches 500 req/s is untested and is not claimed.
+
+## Overload does not always degrade gracefully
+
+**Measured 2026-09-01, and this section exists because the earlier runs supported a claim this one
+refuses.** Re-running the load test after T025 and T026 — same script, same 150 req/s for 60 s that
+run D used — the service did not shed. It wedged.
+
+| | Run D (2026-08-19) | Re-run (2026-09-01) |
+|---|---:|---:|
+| Offered | 150 req/s | 150 req/s |
+| Requests OK | 7,980 | **634** |
+| Client timeouts at 60 s | 0 | **7,237** |
+| `429` shed | 682 | 2,153 |
+| `503` storage-unavailable | 0 | 17 |
+| Outbox rows left `PENDING` | 0 | **998 of 1,276** |
+
+The process stayed alive and never recovered. Sixteen minutes after the run finished, PostgreSQL still
+showed:
+
+```
+state                | wait_event | count | longest
+idle in transaction  | ClientRead |    16 | 00:16:43
+```
+
+`idle in transaction / ClientRead` means the database had finished the last statement and was waiting
+for the *application* to send the next one. It never did. The last statements were
+`INSERT INTO payment_instruction` and `INSERT INTO payment_outbox` — threads stuck inside the ingest
+transaction, holding a connection, never reaching their commit. HikariCP agreed:
+
+```
+payments-pool - Connection is not available, request timed out
+(total=20, active=20, idle=0, waiting=236)
+```
+
+Forty "apparent connection leak" warnings, every one rooted at
+`PaymentInstructionController.submit -> InstructionRecorder`.
+
+**What this is not.** It is not a regression from the recent work. Every outbox row came out of the run
+with `attempts = 0` and an empty failure history, so the `max.block.ms` bound added in T026 never fired
+once; T025, T028 and T020 touch start-up and error paths only. The configuration involved — 256
+admission permits, a 20-connection pool, virtual threads — has been unchanged since T014.
+
+**The leading explanation, and it is untested.** `iso20022.ingest.max-concurrent-ingests` is 256. On
+this two-core host that is roughly 128× the carrier threads available to virtual threads and 13× the
+connection pool, on a path this very document calls CPU-bound. The permit count appears to be sized
+against nothing real. The experiment that would settle it — re-running with the permit count below the
+pool size — could not be completed: the wedged container reached a state where Docker itself reported
+`PID is zombie and can not be killed`. Tracked as **T033**.
+
+**Environment, stated because it moved during the run.** Three containers belonging to an unrelated
+project started on this host partway through, taking it from five competing containers to eight. Run D
+was measured on a materially different machine. That does not explain a process that never recovers —
+a busy host should produce slow responses, not a permanent wedge — but it is why the *rate* at which
+this appeared is not a number worth quoting.
+
+**No publish-lag figure was obtained**, because ingest never sustained: 998 of 1,276 events were still
+`PENDING` when the run ended. The 30.2 s in run D therefore remains the most recent measurement, and it
+predates T025 and T026. It is stale and is labelled as such rather than replaced with a number this run
+did not earn.
 
 ## Cold start
 
