@@ -14,7 +14,7 @@ flowchart TB
         direction LR
         db[("PostgreSQL<br/>instruction + outbox rows<br/>committed in ONE transaction")]
         relay["Outbox relay<br/><i>FOR UPDATE SKIP LOCKED<br/>publish, then mark SENT<br/>broker down: keep retrying</i>"]
-        kafka[["Kafka topic<br/>payments.pacs008.v1<br/><i>one event per PmtInf<br/>key = MsgId</i>"]]
+        kafka[["Kafka topic<br/>payments.pacs008.v1<br/><i>one event per PmtInf&nbsp;&nbsp;<br/>key = MsgId</i>"]]
         db -->|"claim PENDING"| relay --> kafka
     end
 
