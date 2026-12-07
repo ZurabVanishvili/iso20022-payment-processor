@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.payments.iso20022.support.Concurrently;
 import dev.payments.iso20022.support.KafkaIntegrationTest;
 import dev.payments.iso20022.support.TestDatabase;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -220,10 +219,5 @@ class OutboxConcurrencyTest extends KafkaIntegrationTest {
 
     private int pendingCount() {
         return jdbc.queryForObject("SELECT count(*) FROM payment_outbox WHERE status = 'PENDING'", Integer.class);
-    }
-
-    private static String header(ConsumerRecord<String, byte[]> record, String name) {
-        var header = record.headers().lastHeader(name);
-        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
     }
 }
