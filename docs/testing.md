@@ -1,11 +1,12 @@
 # Testing strategy
 
-154 tests across 27 classes; `./mvnw -B verify` runs 152 of them, and the two it does not are named
-and explained under [Determinism](#determinism-and-what-it-cost). The organising principle is that
-**a test exists to prove a decision, not to cover a line**: the JaCoCo floor is 80 % of lines and the
-measured figure is 89 % (998 of 1,123 lines, generated JAXB bindings excluded), but the number is a
-by-product. What follows is the map from "this repository claims X" to "here is the test that fails if
-X stops being true".
+`./mvnw -B verify` runs 170 tests in 31 classes; two `@Tag("timing")` tests are excluded
+from it and explained under [Determinism](#determinism-and-what-it-cost), and `DockerKillDurabilityIT`
+runs only under `-Pdurability`. The organising principle is that **a test exists to prove a decision,
+not to cover a line**: the JaCoCo floor is 80 % of lines and the measured figure is 89.5 % (1066 of
+1191 lines, generated JAXB bindings excluded), but the number is a by-product. Both figures come from
+`./scripts/test-summary.sh` after `./mvnw -B clean verify`. What follows is the map from "this
+repository claims X" to "here is the test that fails if X stops being true".
 
 ## Levels
 
@@ -26,7 +27,7 @@ green suite against H2 would be evidence of nothing. Kafka is the real broker fo
 `records-per-request-avg` assertion in `RelayThroughputTest` reads a genuine producer metric.
 
 The containers are deliberately leaked static singletons rather than `@Container` fields — a
-`@Container` field is stopped when its declaring class finishes, so every one of the 27 classes would
+`@Container` field is stopped when its declaring class finishes, so every test class would
 pay the start-up cost again. Ryuk reaps them when the JVM exits.
 
 ## Claim → test
@@ -56,6 +57,11 @@ pay the start-up cost again. Ryuk reaps them when the JVM exits.
 | A batch stops before its transaction times out (ADR 0008) | `DeadLetterTest.aBatchStopsBeforeItsTransactionTimesOut`, `RelayThroughputTest.aBatchStillRespectsTheBudgetDerivedFromTheTransactionTimeout`, `OutboxConcurrencyTest.startupFailsIfPublishTimeoutCouldOutliveItsTransaction` |
 | Sends are issued before any is awaited, so the producer actually batches | `RelayThroughputTest.theProducerActuallyBatchesBecauseSendsAreIssuedBeforeBeingAwaited` — reads the producer's own `records-per-request-avg` |
 | **A crash between the broker acknowledgement and the marking commit republishes the event** | `CrashBetweenPublishAndMarkTest` — the window the whole at-least-once contract rests on |
+| **Concurrent identical submissions store, outbox and publish exactly once; concurrent different payloads under one `MsgId` accept exactly one** | `scenario.ConcurrentDuplicateSubmissionTest` — 16 clients behind one `CountDownLatch`, asserted down to the Kafka records |
+| **A schema-invalid document is an RFC 9457 problem document and nothing is stored** | `scenario.InvalidXsdRejectedWithProblemDetailTest` |
+| **A broker outage never dead-letters an event; everything is published after recovery** | `scenario.BrokerOutageRecoveryTest` — pauses the broker past the retry budget. Failed before the D1 fix in `docs/audit.md` |
+| **A crash after the ingest commit and before publish loses nothing and publishes once** | `scenario.CrashBetweenCommitAndPublishTest` — a second application context plays the restarted process |
+| **The demo messages get the answers the demo script expects** | `DemoMessagesTest` |
 | **A database outage is a `503` problem document and never a bare `500`, and nothing uncommitted is acknowledged** | `StorageUnavailableTest` |
 | **Even an unforeseen failure is a problem document, and leaks nothing from the exception** | `InternalErrorTest` — which also pins the `415` and `405` that a catch-all most easily breaks |
 | Terminal status is delete-safe, idempotent and race-safe | `InstructionStatusSweeperTest.oneSentAndOneDeadLetteredIsPartiallyDeadLettered`, `.reRunningTheSweepChangesNothingAndAppendsNoHistory`, `.twoSweepersRacingProduceExactlyOneTransition`, `.theSweepDoesNotUseANotExistsPredicateOverOutboxStatus` |
@@ -78,15 +84,16 @@ Three findings worth more than the tests they produced:
 - **`TestDatabase.clear` retries, and its javadoc records three rejected alternatives with the failure
   each produced** — four sequential `DELETE`s (foreign-key violation against a concurrent sweeper),
   `TRUNCATE` (deadlock against a scheduler holding `ACCESS SHARE`), and one statement with
-  data-modifying CTEs (still lost to a snapshot race, 1 run in 3). The statement shape cannot fix it;
+  data-modifying CTEs (still lost to a snapshot race, reproduced intermittently). The statement shape cannot fix it;
   only removing the concurrency could, and those classes exist to run it.
 - **A wall-clock assertion measures the host as much as the code, and `RelayThroughputTest` has two
   of them.** `aBatchPublishesAtLeastThreeTimesFasterThanAwaitingEachSendInTurn` asserts the pipelined
-  path beats a sequential baseline by 3× — 7.6× isolated, 3.3× under full-suite load, and it
-  *inverted* on 1 of 4 runs when five scheduler-enabled classes competed for two cores.
+  path beats a sequential baseline by 3×, and on a two-core host under full-suite load it was observed
+  to *invert* when five scheduler-enabled classes competed for the cores [PLACEHOLDER: isolated and
+  full-suite ratios — run `./mvnw -B test -Ptiming` on an idle host].
   `aBatchStillRespectsTheBudgetDerivedFromTheTransactionTimeout` asserts that a batch of 200 tiny
-  records abandons none of them, and it **failed once during the 2026-08-27 pass**: 80 of 200
-  abandoned, the whole 10.5 s batch budget spent, on a two-core host with a warm producer. Both are
+  records abandons none of them, and it **failed once during the 2026-08-27 pass** with part of
+  the batch abandoned and the whole 10.5 s batch budget spent, on a two-core host with a warm producer. Both are
   the same defect in the test rather than in the code, and both are tracked as **T022**.
   Explicitly not to be fixed by lowering either threshold: that would make the tests unable to detect
   a regression to serialised sends. Both now carry `@Tag("timing")` and Surefire excludes that tag:
