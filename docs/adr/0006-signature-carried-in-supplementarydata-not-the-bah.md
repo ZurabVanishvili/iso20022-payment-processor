@@ -13,8 +13,8 @@ element named `Sgntr` and no obvious place for a `ds:Signature`.
 
 Real interbank deployments resolve this by not putting the signature in the document at all. They
 wrap the `Document` together with a Business Application Header (`head.001.001.nn`, root `AppHdr`)
-inside an envelope, and place the `ds:Signature` in `AppHdr/Sgntr`. Mastercard's reference
-implementation shows exactly this shape: an outer `RequestPayload` containing `AppHdr` and
+inside an envelope, and place the `ds:Signature` in `AppHdr/Sgntr`. Publicly available open-source
+reference implementations show exactly this shape: an outer `RequestPayload` containing `AppHdr` and
 `Document`, with the signature added as a child of `AppHdr`, using exclusive canonicalization,
 `rsa-sha256`, and the enveloped-signature transform.
 
@@ -110,7 +110,7 @@ Consequently the compiled schema set is exactly one XSD: `pain.001.001.09`. No `
 
 | Alternative | Why rejected |
 |---|---|
-| **BAH-wrapped business message: envelope root containing `AppHdr` (head.001.001.nn) + `Document`, signature in `AppHdr/Sgntr`** | The standards-faithful option and the one used in production (Mastercard's reference implementation, SWIFT/CBPR+ practice). Rejected because it contradicts the brief's stated contract — the body would no longer be a `pain.001` document — and because the outer envelope element is **not itself an ISO 20022 artefact**: `RequestPayload`, `BizMsgEnvlp` and similar are network- or vendor-specific, so we would have to define our own root and then be non-standard at the very layer we adopted the pattern for standards fidelity. It also adds two more schemas to acquire, license and compile for no functional gain in a system that does not route messages. Recorded as the correct shape for a system that actually sits on an interbank network. |
+| **BAH-wrapped business message: envelope root containing `AppHdr` (head.001.001.nn) + `Document`, signature in `AppHdr/Sgntr`** | The standards-faithful option and the one used on production interbank networks. Rejected because it contradicts the brief's stated contract — the body would no longer be a `pain.001` document — and because the outer envelope element is **not itself an ISO 20022 artefact**: `RequestPayload`, `BizMsgEnvlp` and similar are network- or vendor-specific, so we would have to define our own root and then be non-standard at the very layer we adopted the pattern for standards fidelity. It also adds two more schemas to acquire, license and compile for no functional gain in a system that does not route messages. Recorded as the correct shape for a system that actually sits on an interbank network. |
 | **Detached signature in an HTTP header (JWS over the body, or an RFC 9421 message signature)** | Cleaner protocol engineering, trivially streamable, and it would remove the DOM-materialisation cost of ADR 0005. Rejected because the brief specifies an enveloped XMLDSig, and because moving the signature outside the document breaks the property that the signature travels with the message — a stored `raw_payload` would no longer be self-verifying at audit time. |
 | **Signature as a sibling of `Document` under a project-defined envelope, without a BAH** | Gets the signature out of `SplmtryData` without the cost of `head.001`. Rejected as the worst of both: non-standard like the BAH option, without the BAH option's justification of matching real practice. |
 | **Extend or patch the ISO schema to add a `Sgntr` element** | Would make validation pass against a schema that is no longer the published one, so "validated against the official XSD" would become false. Non-starter for a project whose credibility rests on that claim. |
@@ -122,6 +122,6 @@ Consequently the compiled schema set is exactly one XSD: `pain.001.001.09`. No `
 - ISO 20022 message archive — https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive
 - ISO 20022 Business Application Header (BAH) — https://www.iso20022.org/catalogue-messages/additional-content-messages/business-application-header-bah
 - ISO 20022 BAH FAQ — https://www.iso20022.org/sites/default/files/2020-10/BAH_FAQ_v11.pdf
-- Mastercard `xmlsignverify-core-java`, signed/unsigned ISO 20022 message example — https://github.com/Mastercard/xmlsignverify-core-java/blob/master/docs/ISO20022_Example_Signed_Unsigned_Message.md
+- A public open-source XMLDSig verification library's signed/unsigned ISO 20022 message example (BAH-enveloped, exc-c14n, `rsa-sha256`)
 - ISO 20022 terms of use — https://www.iso20022.org/terms-use (**not retrievable from this environment; T003 must read and record it**)
 - W3C XML Signature 1.1, enveloped-signature transform — https://www.w3.org/TR/xmldsig-core1/

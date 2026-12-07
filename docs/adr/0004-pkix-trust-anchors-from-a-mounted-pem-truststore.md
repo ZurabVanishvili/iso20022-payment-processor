@@ -110,5 +110,5 @@ anchors live in `src/test/resources/` and are labelled `TEST-ONLY-DO-NOT-USE-IN-
 - W3C XML Signature Syntax and Processing 1.1 — https://www.w3.org/TR/xmldsig-core1/
 - Exclusive XML Canonicalization 1.0 — https://www.w3.org/TR/xml-exc-c14n/
 - RFC 5280, Internet X.509 PKI Certificate and CRL Profile — https://www.rfc-editor.org/rfc/rfc5280.html
-- Mastercard `xmlsignverify-core-java`, signed ISO 20022 message example (exc-c14n, `rsa-sha256`, enveloped-signature transform) — https://github.com/Mastercard/xmlsignverify-core-java/blob/master/docs/ISO20022_Example_Signed_Unsigned_Message.md
+- A public open-source XMLDSig verification library's signed ISO 20022 message example (exc-c14n, `rsa-sha256`, enveloped-signature transform)
 - Project brief requirement 3 — `goals/01-iso20022-payment-processor.md`
