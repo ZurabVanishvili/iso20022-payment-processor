@@ -109,3 +109,34 @@ If a request would require employer-specific knowledge, stop and say so.
 - When blocked, state the blocker, the two options you considered, and your recommendation. Stop.
 - Never claim something works because it "should". Claim it works because the gate passed and
   paste the output.
+
+---
+
+## 6. PORTFOLIO RULES
+
+Global rules for portfolio work on this repository, added in the portfolio pass. They sit alongside
+the sections above; the one deliberate exception to §3 is that exported images of the Mermaid
+diagram (`docs/architecture.png`, `docs/cover.png`) are kept next to their source
+`docs/architecture.mmd` for the README and the portfolio listing.
+
+- **Stack.** Keep the existing stack and database unless a change is clearly required.
+- **Code style.** Layered controller → service → repository; records for DTOs; no entities in API
+  responses; constructor injection; Bean Validation at the boundary; RFC 7807 / 9457 `ProblemDetail`
+  errors. Simple, production-quality, no speculative abstractions.
+- **Tests.** JUnit 5, AssertJ, REST Assured, Testcontainers with real containers. No H2, no
+  persistence mocks.
+- **Data.** Synthetic only. No real company, employer or bank names anywhere. BICs and IBANs must be
+  obviously synthetic test values (BIC location code `00`, IBAN check digits `00`).
+- **Numbers.** Never invent one. Every metric in the README or `docs/` comes from a script in this
+  repository that was actually run; otherwise write `[PLACEHOLDER: what/how to measure]`.
+- **Git.** Small conventional commits (`feat:`, `fix:`, `test:`, `docs:`, `chore:`, `ci:`), one logical
+  change each. No AI attribution trailers.
+- **Fixes.** Every fix ships with a test that fails before it and passes after it, verified by running
+  the test against the unfixed code first. Each defect gets its own `fix:` commit.
+- **Gate.** `./mvnw -B verify` passes before work is finished.
+- **Secrets.** None committed; `.env.example` holds dummy values; test PKI material is generated or
+  clearly labelled test-only.
+- **README outline.** Summary (problem → solution → result); architecture diagram
+  (`docs/architecture.mmd` + exported PNG); quick start with `docker compose up` and the demo script;
+  how it is tested; results table (measured only); design decisions and trade-offs; tech stack. CI
+  badge at the top. Link deeper material rather than duplicating it.
