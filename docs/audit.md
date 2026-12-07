@@ -116,8 +116,12 @@ make it.
 
 Fix: transient failures (retriable Kafka exceptions, the relay's own await timeout, interruption) are
 still recorded and backed off, but never dead-letter. Only a non-retriable failure (for example
-`RecordTooLargeException`) counts towards the poison-message budget. To be proved by a
-broker-outage scenario test that must fail before the fix (see §8).
+`RecordTooLargeException`) counts towards the poison-message budget.
+
+Proved by `scenario/BrokerOutageRecoveryTest`, committed first on its own (`934d523`) and run against
+the unfixed code, where it failed: both events of the message were dead-lettered while the broker was
+paused. The fix (`dc19016`, `OutboxPublisher.isTransient`) makes it pass; `DeadLetterTest` (a poison
+row on a healthy broker) still dead-letters as before.
 
 ### R1 — Relay transaction timeout is a literal, not the property (risk, not fixed)
 
@@ -140,12 +144,21 @@ every pool connection. The leading hypothesis (admission permits far above pool 
 Not reproduced or addressed in this pass; the performance claims that depended on it are withdrawn in
 the README.
 
-### R4 — Synthetic data used real bank identifiers (to fix)
+### R4 — Synthetic data used real bank identifiers (fixed)
 
 The test fixtures and the committed signed example used real-world BICs and well-known example IBANs
-belonging to real banks, plus company-like names, and ADR 0006 named a real card scheme. To be
-replaced with obviously synthetic values: test-convention BICs (location code `00`) and IBANs with
-check digits `00`, which no real IBAN can carry.
+belonging to real banks, plus company-like names, and ADR 0006 named a real card scheme. Replaced
+(`8768c01`, `2dacc7c`) with obviously synthetic values: test-convention BICs (location code `00`) and
+IBANs with check digits `00`, which no real IBAN can carry. `scripts/sign-examples.sh` regenerates the
+signed examples from the synthetic fixture.
+
+### R5 — A broker that is down before the relay's first send blocks that send (risk, documented)
+
+Found while writing `BrokerOutageRecoveryTest`. If the broker is unreachable before the producer has
+ever connected, the first `send` blocks inside the Kafka client while it looks up cluster metadata,
+up to `max.block.ms`, before any future is returned. This is the first-poll case ADR 0008 already
+describes; the test therefore warms the relay with one published message before pausing the broker,
+so it exercises the outage it is meant to and not this one. Not changed in this pass.
 
 ## 7. Test coverage
 
@@ -167,16 +180,14 @@ test.
 | Crash between ingest commit and publish | Not tested as a process restart; only the ack-to-mark window was |
 | REST Assured | Not used; tests drive HTTP with `TestRestTemplate` |
 
-## 8. Scenario tests to add
+## 8. Scenario tests
 
 One clearly named Testcontainers test per failure mode, each run against the unchanged code first so
 a failure is evidence of a defect rather than of a new test:
 
-| Scenario | Planned test |
-|---|---|
-| Duplicate processed exactly once, including concurrent duplicates | `scenario/ConcurrentDuplicateSubmissionTest` |
-| Invalid XSD rejected with ProblemDetail | `scenario/InvalidXsdRejectedWithProblemDetailTest` |
-| Broker down → persisted, retried, published after recovery | `scenario/BrokerOutageRecoveryTest` |
-| Crash between commit and publish | `scenario/CrashBetweenCommitAndPublishTest` |
-
-Results are recorded here once they have been run.
+| Scenario | Test | Against the unchanged code |
+|---|---|---|
+| Duplicate processed exactly once, including concurrent duplicates | `scenario/ConcurrentDuplicateSubmissionTest` | Passed. 16 simultaneous identical submissions: one stored instruction, one history row, one outbox row and one Kafka record per PmtInf, every client given the same `Location`. 16 different payloads under one MsgId: one 202, fifteen 409s. No defect. |
+| Invalid XSD rejected with ProblemDetail | `scenario/InvalidXsdRejectedWithProblemDetailTest` | Passed. 400 `application/problem+json` with type, title, status, detail, correlation id and every violation with an XPath; nothing persisted. No defect. |
+| Broker down → persisted, retried, published after recovery | `scenario/BrokerOutageRecoveryTest` | **Failed**: both events dead-lettered during the outage. Defect D1, fixed in `dc19016`; passes since. |
+| Crash between commit and publish | `scenario/CrashBetweenCommitAndPublishTest` | Passed. A second application context (the "restarted process") publishes what the first committed, exactly one record per PmtInf. No defect. |
