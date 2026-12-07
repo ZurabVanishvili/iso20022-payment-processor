@@ -48,8 +48,8 @@ be configured into contradicting one another:
 Two further properties matter and are easy to miss:
 
 - **Sends are issued before any is awaited.** The batch costs roughly one broker round trip, not one
-  per record. This is what took the relay from 64 to 488 events/s and `records-per-request-avg` from
-  1.00 to 3.83 (T019, `docs/performance.md`). Awaiting each send in turn would multiply the hold time
+  per record. This is what raised relay throughput and `records-per-request-avg` in T019
+  [PLACEHOLDER: before/after events/s and records-per-request-avg — run `./mvnw -B test -Ptiming` on an idle host]. Awaiting each send in turn would multiply the hold time
   by the batch size, and it is the reason the bound above is credible at all.
 - **`@Scheduled` uses a single-threaded scheduler by default.** One relay transaction is in flight per
   instance at any moment, against a pool of 20. "Batch of 100, held across an ACK" reads like pool
@@ -85,17 +85,13 @@ what stops one poison message blocking the queue.
    the reasoning outlived the bug.**
    Spring Kafka creates the producer lazily, and with `observation-enabled: true` the first
    `KafkaTemplate.send()` also resolves the cluster id through an `AdminClient`. Both happen inside
-   the claim transaction. On the 2-vCPU host used for `docs/performance.md`:
+   the claim transaction. On the 2-vCPU host used for the original performance runs, the
+   application log showed, in order: the outbox rows committing; `AdminClientConfig` logged on
+   thread `scheduling-1`, inside `publishBatch()`; the idempotent producer being instantiated;
+   Hikari's "Apparent connection leak detected" rooted at `OutboxRelay.poll`; and only then the rows
+   being marked `SENT`.
 
-   ```
-   14:12:07.447  outbox rows committed (created_at)
-   14:12:08.798  AdminClientConfig logged on thread scheduling-1   <- inside publishBatch()
-   14:12:37.097  "Instantiated an idempotent producer"
-   14:12:37.931  Hikari: "Apparent connection leak detected" ... at OutboxRelay.poll
-   14:12:53.475  rows marked SENT (sent_at)
-   ```
-
-   **46 seconds**, one connection, one transaction. All three time bounds in the table above missed
+   **[PLACEHOLDER: first-poll hold time — reproduce by disabling `KafkaClientWarmUp` and timing `created_at` → `sent_at` of the first event on a cold stack]**, one connection, one transaction. All three time bounds in the table above missed
    it, for three different reasons:
 
    - `batchBudget()` is checked *between* sends; this blocking is *inside* the first
@@ -103,7 +99,7 @@ what stops one poison message blocking the queue.
    - `delivery.timeout.ms` starts once the record is in the accumulator, so it does not cover client
      construction or metadata resolution either.
    - `@Transactional(timeout = 15)` is applied to *statements*. Time spent not issuing a statement is
-     not noticed until the next one, so 46 s of client start-up inside a 15 s transaction does not
+     not noticed until the next one, so client start-up that outlasts a 15 s transaction does not
      abort it.
    - `max.block.ms` — the property that *would* bound the metadata wait — sits at its 60 s default and
      is the one relationship in this design that is **not** asserted against the transaction timeout.
@@ -114,8 +110,8 @@ what stops one poison message blocking the queue.
 
    **`KafkaClientWarmUp` now builds the client at start-up, on a virtual thread that holds no
    transaction and no connection.** Re-measured on the same host, same cold-stack procedure: the
-   first event's `created_at` to `sent_at` is **0.146 s**, against 46 s before, and the Hikari leak
-   warning is gone. The client still takes about two seconds to build - it is simply built somewhere
+   first event's `created_at` to `sent_at` is [PLACEHOLDER: re-measure on a cold stack with `docker compose up`, then the publish-lag query in `docs/performance.md`], and the Hikari leak
+   warning is gone. The client still takes time to build - it is simply built somewhere
    that costs nothing.
 
    The warm-up is deliberately **best effort and off the start-up thread**. Resolving a cluster id
@@ -134,9 +130,9 @@ what stops one poison message blocking the queue.
    =>  max.block.ms  <  4.5 s
    ```
 
-   Set to **4 s** against a measured worst case of **2.35 s** — the cold metadata fetch for a topic
-   being auto-created on a just-started broker, timed by `KafkaClientWarmUp`'s own phase breakdown
-   (producer 523 ms, metadata 2,348 ms, cluster id 357 ms). `ProducerBlockingHeadroomCheck` refuses to
+   Set to **4 s**, above the cold metadata fetch for a topic being auto-created on a just-started
+   broker, which `KafkaClientWarmUp` times in its own phase breakdown log line
+   [PLACEHOLDER: producer / metadata / cluster-id milliseconds from that log line on a cold stack]. `ProducerBlockingHeadroomCheck` refuses to
    start if the two ever stop adding up, and refuses equally when the property is **absent**, because
    Kafka's 60 s default is four times the whole transaction — "unconfigured" is the worst case here,
    not a neutral one.
@@ -151,7 +147,7 @@ The textbook fix. Claim in a short transaction that commits `status='IN_FLIGHT'`
 returns `IN_FLIGHT` rows older than a lease to `PENDING`.
 
 **What it buys.** No connection and no row lock held across the network. Database hold time collapses
-to two short statements. A slow or starting broker cannot touch the pool at all, and the 46 s
+to two short statements. A slow or starting broker cannot touch the pool at all, and the
 first-poll case disappears as a category rather than as a bug.
 
 **What it costs.**
@@ -193,7 +189,7 @@ change to make in this repository at this time.
 - **Kafka transactions with a chained transaction manager.** Two transactional resources coordinated
   best-effort, for a guarantee ADR 0001 has already declined to claim. It adds a second thing that can
   fail half-way, in exchange for wording.
-- **`batch-size = 1`.** Removes the batching that took the relay from 64 to 488 events/s and does not
+- **`batch-size = 1`.** Removes the batching that T019 introduced to raise relay throughput and does not
   change the fact that a transaction spans a network call — it just makes the hold shorter and the
   throughput worse.
 - **A larger connection pool.** Treats the symptom. The relay's maximum draw is one connection per

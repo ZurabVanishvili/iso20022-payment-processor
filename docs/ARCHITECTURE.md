@@ -336,26 +336,24 @@ transaction, which is why an exhausted message can never block the queue.
 Targets for a single application instance limited to 4 vCPU / 4 GiB, against Postgres and Kafka in
 the same `docker compose` stack, with a signed `pain.001` containing 2 `PmtInf` blocks.
 
-**These are design targets, and four of them have not been met on the hardware available.** Every
-measurement, its method and its environment are in [`performance.md`](performance.md); the summary is
-that the run was made on a 2-logical-CPU host sharing those two cores with the
-database, the broker, the tracing UI and the load generator; it reached 133 req/s at p99 176 ms with
-zero errors, and at 300 req/s the service shed load with `429` rather than degrading. The target
-below is deliberately left at 500 req/s: restating a target to match whichever machine was available
-is how a number stops meaning anything.
+**These are design targets, not measurements.** Method, scripts and current results are in
+[`performance.md`](performance.md); results that have not been re-run are marked there as
+placeholders. Ingest throughput, latency, publish lag, relay throughput and cold start are
+**not currently demonstrated** against these targets. The targets are deliberately not restated to
+match whichever machine was available.
 
 | Target | Value | How it is proven |
 |---|---|---|
 | Ingest throughput | ≥ 500 req/s sustained for 5 minutes | committed load-test script; results table in [`performance.md`](performance.md) |
 | Ingest latency | p99 < 200 ms, p50 < 40 ms | same run |
 | Error rate under target load | 0 non-2xx responses other than deliberate `429` | same run |
-| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s. **Re-measured 2026-08-27: 40 s, 31 s, 33 s — median 33 s, missed by ~10 %.** Left as written rather than restated to 33 s; the host was running five unrelated containers and the spread across sessions (22 s to 46 s on the same unchanged compose file) is Docker Desktop state, not this code | `scripts/cold-start.sh`, which also asserts every declared healthcheck reaches healthy |
+| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s | `scripts/cold-start.sh`, which also asserts every declared healthcheck reaches healthy |
 | Relay throughput | ≥ 1 000 events/s, single instance, batch 100, poll 200 ms | load-test tail measurement |
-| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load. **Measured 30.2 s — see [`performance.md`](performance.md) run D.** Was 153 s until T019 made the relay pipeline its sends (64 → 488 events/s in isolation, `records-per-request-avg` 1.00 → 3.83). The publish mechanism is no longer the constraint; the residual is two cores shared between ingest and the relay. Still missed by ~15×, and left as written | metric `payments.outbox.publish_lag` |
+| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load | metric `payments.outbox.publish_lag` |
 | Durability | zero lost or half-written instructions under `docker kill` mid-load | dedicated durability test |
 | Max request body | 1 MiB | rejected with `413` above the cap |
 | Admission concurrency | 256 permits, 50 ms acquire timeout | `429` beyond it |
-| Delivery attempts before DLQ | 5, backoff 1 s → 60 s capped exponential | DLQ integration test |
+| Delivery attempts before DLQ | 5 for failures that blame the record; broker unavailability retries without limit. Backoff 1 s → 60 s capped exponential | `DeadLetterTest`, `BrokerOutageRecoveryTest` |
 | Line coverage | ≥ 80 %, build fails below | JaCoCo; generated JAXB sources excluded |
 
 Two properties drive these numbers and are worth stating outright:
@@ -377,7 +375,7 @@ called out in `docs/THREAT_MODEL.md` as accepted residual risk.
 
 ## 8. Explicitly out of scope
 
-- Real bank connectivity, SWIFT network integration, settlement, FX, and ledger accounting.
+- Real bank connectivity, interbank network integration, settlement, FX, and ledger accounting.
 - Any user interface. The DLQ is an API, not a console.
 - The downstream consumer of `pacs.008`. This project publishes; it does not clear.
 - `pacs.002` payment status reports and `camt` cash-management reporting back to the customer.
