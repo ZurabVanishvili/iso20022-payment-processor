@@ -44,7 +44,7 @@ class ObservabilityTest extends KafkaIntegrationTest {
 
     /** Values from the canonical fixture that must never appear in a log line or a metric tag. */
     private static final List<String> PII_IN_THE_FIXTURE =
-            List.of("Acme Manufacturing NV", "Fournitures Bleues SARL", "DE89370400440532013000", "NL91ABNA0417164300");
+            List.of("Synthetic Debtor Ltd", "Synthetic Creditor Two", "DE00TEST000000000001", "NL00TEST000000000004");
 
     @LocalServerPort
     private int port;

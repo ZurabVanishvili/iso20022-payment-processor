@@ -13,7 +13,7 @@
       <NbOfTxs>3</NbOfTxs>
       <CtrlSum>1350.00</CtrlSum>
       <InitgPty>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </InitgPty>
     </GrpHdr>
 
@@ -26,16 +26,16 @@
         <Dt>2026-08-20</Dt>
       </ReqdExctnDt>
       <Dbtr>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </Dbtr>
       <DbtrAcct>
         <Id>
-          <IBAN>DE89370400440532013000</IBAN>
+          <IBAN>DE00TEST000000000001</IBAN>
         </Id>
       </DbtrAcct>
       <DbtrAgt>
         <FinInstnId>
-          <BICFI>DEUTDEFFXXX</BICFI>
+          <BICFI>TESTDE00XXX</BICFI>
         </FinInstnId>
       </DbtrAgt>
       <ChrgBr>SLEV</ChrgBr>
@@ -49,15 +49,15 @@
         </Amt>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>BNPAFRPPXXX</BICFI>
+            <BICFI>TESTFR00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Fournitures Bleues SARL</Nm>
+          <Nm>Synthetic Creditor Two</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>FR1420041010050500013M02606</IBAN>
+            <IBAN>FR00TEST000000000003</IBAN>
           </Id>
         </CdtrAcct>
         <RmtInf>
@@ -73,15 +73,15 @@
         </Amt>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>INGBNL2AXXX</BICFI>
+            <BICFI>TESTNL00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Van Dijk Logistiek BV</Nm>
+          <Nm>Synthetic Creditor One</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>NL91ABNA0417164300</IBAN>
+            <IBAN>NL00TEST000000000004</IBAN>
           </Id>
         </CdtrAcct>
       </CdtTrfTxInf>
@@ -96,16 +96,16 @@
         <Dt>2026-08-21</Dt>
       </ReqdExctnDt>
       <Dbtr>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </Dbtr>
       <DbtrAcct>
         <Id>
-          <IBAN>DE89370400440532013001</IBAN>
+          <IBAN>DE00TEST000000000002</IBAN>
         </Id>
       </DbtrAcct>
       <DbtrAgt>
         <FinInstnId>
-          <BICFI>DEUTDEFFXXX</BICFI>
+          <BICFI>TESTDE00XXX</BICFI>
         </FinInstnId>
       </DbtrAgt>
       <CdtTrfTxInf>
@@ -118,24 +118,24 @@
         <ChrgBr>SHAR</ChrgBr>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>CITIGB2LXXX</BICFI>
+            <BICFI>TESTGB00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Northgate Supplies Ltd</Nm>
+          <Nm>Synthetic Creditor Three</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>GB29NWBK60161331926819</IBAN>
+            <IBAN>GB00TEST000000000005</IBAN>
           </Id>
         </CdtrAcct>
       </CdtTrfTxInf>
     </PmtInf>
-  <SplmtryData><Envlp><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI=""><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>k8Y1JYfwaNp8fZJ6VoiJznUsFM/17lHT+BL5qJLjHFE=</DigestValue></Reference></SignedInfo><SignatureValue>eucBvJzfx43l/3ocHsTIaQjs6qb4vU5wJJoIzv1jex43t9e7yvqeSqq8kesxo2KbCdfyRrJXBkDu&#xD;
-/MQIxHeOaSjPZdlu1NnXW0uk4JEG5wFoKWYasF50bIUoy9aJJwJvB76FfG53321kDvbA8vEB4Jx1&#xD;
-PC6dYoO4JC9mX4PI7eHKfixeCv9gKFm511hHiDdspqozjoBU9LQbAKH+ZuC101Bb42VcSLOjdELH&#xD;
-daYhPwCCnpEhPrVn4Zpt+cRQq6wkZOvAhDBjcpcSAt6nD9346RnX6GPC4QRYhbauKrwFTsVh8nnL&#xD;
-Ev8LOowYMoaB6+6tPQP4gUM8ROPQPGJ0QB6ROg==</SignatureValue><KeyInfo><X509Data><X509Certificate>MIID0TCCArmgAwIBAgIIAYLRbKWeBIkwDQYJKoZIhvcNAQEMBQAwfzELMAkGA1UEBhMCWFgxDzAN&#xD;
+  <SplmtryData><Envlp><Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo><CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><Reference URI=""><Transforms><Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></Transforms><DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><DigestValue>GL0H19KAxD/qP9SFGjkxnXifXv5ipTRPIfNtKLxopO4=</DigestValue></Reference></SignedInfo><SignatureValue>aYlN8uVzjILuv2/7r/kws1J9R01HIEi8vmLkS1uDq/xVO3zk0Vn/PvB1h/ZCNERRbsNmOnmg0aKn&#xD;
+6Wm5u+AXO1Ykv0dZDVejnl23+/vPTP4DCJ6faI4XDILOBgOJBtS5AzJhH3PypKj+XnHVgNKbJ4YD&#xD;
+inVdkmbmoKWRQrW1BK5Y0Q21mLpEM9tHKJRNtbVWzw8nAe+jXpa9j0xcHRGeP/LCU5KWiIrO9tmj&#xD;
+Lyvp8eyqLybgQ0OfsU5z5maJJVcn3o+Lk/e/dF0SWn1AYlxzXi6xsr1z4XCXoMcmpsNQM9SnC5tk&#xD;
+snAWhvBhxgIWIJx2O4OfnVBQPp5ON/0a7q8qRg==</SignatureValue><KeyInfo><X509Data><X509Certificate>MIID0TCCArmgAwIBAgIIAYLRbKWeBIkwDQYJKoZIhvcNAQEMBQAwfzELMAkGA1UEBhMCWFgxDzAN&#xD;
 BgNVBAoTBk5vYm9keTEqMCgGA1UECxMhUGF5bWVudHMgUmVmZXJlbmNlIEltcGxlbWVudGF0aW9u&#xD;
 MTMwMQYDVQQDEypURVNULU9OTFktRE8tTk9ULVVTRS1JTi1QUk9EVUNUSU9OIFJvb3QgQ0EwHhcN&#xD;
 MjYwODE5MTYxMDUyWhcNMzYwODE2MTYxMDUyWjB+MQswCQYDVQQGEwJYWDEPMA0GA1UEChMGTm9i&#xD;

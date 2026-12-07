@@ -15,7 +15,7 @@
       <NbOfTxs>3</NbOfTxs>
       <CtrlSum>1350.00</CtrlSum>
       <InitgPty>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </InitgPty>
     </GrpHdr>
 
@@ -28,16 +28,16 @@
         <Dt>2026-08-20</Dt>
       </ReqdExctnDt>
       <Dbtr>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </Dbtr>
       <DbtrAcct>
         <Id>
-          <IBAN>DE89370400440532013000</IBAN>
+          <IBAN>DE00TEST000000000001</IBAN>
         </Id>
       </DbtrAcct>
       <DbtrAgt>
         <FinInstnId>
-          <BICFI>DEUTDEFFXXX</BICFI>
+          <BICFI>TESTDE00XXX</BICFI>
         </FinInstnId>
       </DbtrAgt>
       <ChrgBr>SLEV</ChrgBr>
@@ -51,15 +51,15 @@
         </Amt>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>BNPAFRPPXXX</BICFI>
+            <BICFI>TESTFR00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Fournitures Bleues SARL</Nm>
+          <Nm>Synthetic Creditor Two</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>FR1420041010050500013M02606</IBAN>
+            <IBAN>FR00TEST000000000003</IBAN>
           </Id>
         </CdtrAcct>
         <RmtInf>
@@ -75,15 +75,15 @@
         </Amt>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>INGBNL2AXXX</BICFI>
+            <BICFI>TESTNL00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Van Dijk Logistiek BV</Nm>
+          <Nm>Synthetic Creditor One</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>NL91ABNA0417164300</IBAN>
+            <IBAN>NL00TEST000000000004</IBAN>
           </Id>
         </CdtrAcct>
       </CdtTrfTxInf>
@@ -98,16 +98,16 @@
         <Dt>2026-08-21</Dt>
       </ReqdExctnDt>
       <Dbtr>
-        <Nm>Acme Manufacturing NV</Nm>
+        <Nm>Synthetic Debtor Ltd</Nm>
       </Dbtr>
       <DbtrAcct>
         <Id>
-          <IBAN>DE89370400440532013001</IBAN>
+          <IBAN>DE00TEST000000000002</IBAN>
         </Id>
       </DbtrAcct>
       <DbtrAgt>
         <FinInstnId>
-          <BICFI>DEUTDEFFXXX</BICFI>
+          <BICFI>TESTDE00XXX</BICFI>
         </FinInstnId>
       </DbtrAgt>
       <CdtTrfTxInf>
@@ -120,15 +120,15 @@
         <ChrgBr>SHAR</ChrgBr>
         <CdtrAgt>
           <FinInstnId>
-            <BICFI>CITIGB2LXXX</BICFI>
+            <BICFI>TESTGB00XXX</BICFI>
           </FinInstnId>
         </CdtrAgt>
         <Cdtr>
-          <Nm>Northgate Supplies Ltd</Nm>
+          <Nm>Synthetic Creditor Three</Nm>
         </Cdtr>
         <CdtrAcct>
           <Id>
-            <IBAN>GB29NWBK60161331926819</IBAN>
+            <IBAN>GB00TEST000000000005</IBAN>
           </Id>
         </CdtrAcct>
       </CdtTrfTxInf>
