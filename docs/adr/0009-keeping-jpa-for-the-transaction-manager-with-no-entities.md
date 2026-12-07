@@ -34,23 +34,24 @@ tripwire for the day an entity appears.
 
 ## What it costs, measured
 
-Timed across a full `./mvnw -B clean verify` on an otherwise-idle host, from
-`Processing PersistenceUnitInfo` to `Initialized JPA EntityManagerFactory`, over the 11 Spring
-contexts the suite builds:
+Timed from `Processing PersistenceUnitInfo` to `Initialized JPA EntityManagerFactory` for every
+EntityManagerFactory the suite builds, read from the structured log timestamps in the Surefire reports
+by `scripts/measure-jpa-bootstrap.sh` after one `./mvnw -B clean verify` on a developer workstation:
 
 | | |
 |---|---|
-| Median per context | **0.07 s** |
-| Maximum | 1.51 s — the first build, which pays Hibernate's class loading for the whole JVM |
-| Total across the entire suite | **2.3 s** |
+| EntityManagerFactory builds in the suite | 15 |
+| Median per build | **0.061 s** |
+| Maximum | 2.359 s — the first build, which pays Hibernate's class loading for the whole JVM |
+| Total across the entire suite | **3.273 s** |
 
 An earlier note in `TASKS.md` put this at "roughly 2 s off every context start". That was wrong: the
-2 s figure was the *first* build on a degraded host, and it was read as a per-context cost. It is a
-one-time class-loading cost plus about 70 ms per context. The correction matters, because that number
-was the main argument for removing the dependency.
+large figure is the *first* build, and it was read as a per-context cost. It is a one-time
+class-loading cost plus a median of about 60 ms per context. The correction matters, because that
+number was the main argument for removing the dependency.
 
-For the running application the cost is one EMF build per process — inside the 1.51 s worst case, and
-invisible against a cold start dominated by Flyway, Tomcat and the JVM itself.
+For the running application the cost is one EMF build per process — the first-build case above —
+against a cold start that `scripts/cold-start.sh` measured at 14 s to healthy for the whole stack.
 
 ## Decision
 
@@ -63,8 +64,8 @@ The alternative is not free, and what it costs is paid in the wrong currency. Dr
 `CrashBetweenPublishAndMarkTest` and `OutboxConcurrencyTest` exercise, and the sweeper's guarded
 update. Those are not incidental tests; they are the entire correctness argument of this system.
 
-Swapping the machinery underneath them to reclaim ~70 ms per context, on a cold start that is missed
-by three seconds for reasons that have nothing to do with Hibernate, is a bad trade. It would also
+Swapping the machinery underneath them to reclaim about 60 ms per context, plus a one-time
+class-loading cost, is a bad trade. It would also
 require editing `ApplicationBootstrapTest`, which asserts the resolved `ddl-auto` value — changing a
 test so that a refactor passes is the clearest available signal that the refactor is not worth making.
 
@@ -97,7 +98,8 @@ larger edit than the one being avoided.
   caught by Flyway owning DDL and by `SchemaBaselineTest` asserting the real schema. `ARCHITECTURE.md`
   §5 now says so instead of implying `validate` is doing the work.
 - If cold start ever becomes the binding constraint, this is a known and measured lever — worth about
-  2.3 s across an entire test suite and a fraction of a second to the application, so it is unlikely to
+  3.3 s across an entire test suite and one first-build cost (2.4 s in the run above) to the
+  application, so it is unlikely to
   be the right one.
 - The decision is reversible and cheap to revisit. Nothing in the design depends on JPA being present;
   that is precisely why removing it is not urgent.
