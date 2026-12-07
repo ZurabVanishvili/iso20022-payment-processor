@@ -114,10 +114,10 @@ class OutboxAndMappingTest extends PostgresIntegrationTest {
         // Transaction level, first CdtTrfTxInf.
         assertThat(first).contains("<EndToEndId>E2E-A1</EndToEndId>");
         assertThat(first).contains("<IntrBkSttlmAmt Ccy=\"EUR\">750.00</IntrBkSttlmAmt>");
-        assertThat(first).contains("Fournitures Bleues SARL");
-        assertThat(first).contains("BNPAFRPPXXX");
-        assertThat(first).contains("Acme Manufacturing NV");
-        assertThat(first).contains("DEUTDEFFXXX");
+        assertThat(first).contains("Synthetic Creditor Two");
+        assertThat(first).contains("TESTFR00XXX");
+        assertThat(first).contains("Synthetic Debtor Ltd");
+        assertThat(first).contains("TESTDE00XXX");
         assertThat(first).contains("<EndToEndId>E2E-A2</EndToEndId>");
     }
 

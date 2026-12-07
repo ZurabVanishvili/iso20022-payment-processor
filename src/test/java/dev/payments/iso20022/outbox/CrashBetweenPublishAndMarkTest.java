@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.payments.iso20022.support.KafkaIntegrationTest;
 import dev.payments.iso20022.support.TestDatabase;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -130,11 +129,6 @@ class CrashBetweenPublishAndMarkTest extends KafkaIntegrationTest {
             status.setRollbackOnly();
             return outcome;
         });
-    }
-
-    private static String header(ConsumerRecord<String, byte[]> record, String name) {
-        var header = record.headers().lastHeader(name);
-        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
     }
 
     /** One instruction, one outbox row, so "published twice" cannot be confused with "two rows". */

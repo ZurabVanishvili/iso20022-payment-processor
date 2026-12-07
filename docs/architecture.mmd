@@ -1,0 +1,28 @@
+%%{init: {"flowchart": {"wrappingWidth": 260, "nodeSpacing": 30, "rankSpacing": 45}}}%%
+flowchart TB
+    subgraph ingest["1 &middot; Ingest &mdash; synchronous, one HTTP request"]
+        direction LR
+        client(["Client<br/>signed pain.001.001.09"])
+        api["REST API<br/>POST /v1/payments/instructions<br/><i>admission control, 1 MiB cap</i>"]
+        xsd["XSD validation<br/><i>hardened parse, no DTD<br/>invalid: 400 problem+json</i>"]
+        sig["XMLDSig + PKIX trust<br/><i>bad or untrusted signature:<br/>401 problem+json</i>"]
+        store["Idempotent store<br/><i>ON CONFLICT (msg_id) DO NOTHING<br/>same bytes: 202 replay<br/>other bytes: 409</i>"]
+        client --> api --> xsd --> sig --> store
+    end
+
+    subgraph publish["2 &middot; Publish &mdash; asynchronous, at-least-once"]
+        direction LR
+        db[("PostgreSQL<br/>instruction + outbox rows<br/>committed in ONE transaction")]
+        relay["Outbox relay<br/><i>FOR UPDATE SKIP LOCKED<br/>publish, then mark SENT<br/>broker down: keep retrying</i>"]
+        kafka[["Kafka topic<br/>payments.pacs008.v1<br/><i>one event per PmtInf<br/>key = MsgId</i>"]]
+        db -->|"claim PENDING"| relay --> kafka
+    end
+
+    ingest ==>|"COMMIT, then 202 Accepted"| publish
+
+    classDef step fill:#ffffff,stroke:#1f4e79,stroke-width:1.5px,color:#1a1a1a
+    classDef data fill:#e8f0f9,stroke:#1f4e79,stroke-width:1.5px,color:#1a1a1a
+    class client,api,xsd,sig,store,relay step
+    class db,kafka data
+    style ingest fill:#f7f9fc,stroke:#8aa4c2
+    style publish fill:#f7f9fc,stroke:#8aa4c2

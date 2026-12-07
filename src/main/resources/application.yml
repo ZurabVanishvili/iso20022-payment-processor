@@ -144,6 +144,8 @@ iso20022:
     # Strictly below transaction-timeout. RelayProperties refuses to start otherwise.
     publish-timeout: PT8S
     # Then dead-lettered: retrying a message that can never succeed competes with healthy traffic.
+    # Counts only failures that blame the record. A broker that is down or timing out is retried at
+    # the backoff cap for as long as the outage lasts and never dead-letters (OutboxPublisher.isTransient).
     max-attempts: ${RELAY_MAX_ATTEMPTS:5}
     backoff-base: PT1S
     backoff-cap: PT60S

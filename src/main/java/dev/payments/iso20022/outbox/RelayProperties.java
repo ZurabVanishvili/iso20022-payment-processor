@@ -11,7 +11,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param publishTimeout must stay strictly below {@code transactionTimeout}, and the constructor
  *     enforces it: a publish that could outlive its transaction lets a slow broker hold database
  *     connections until the pool starves - the coupling ADR 0001 accepts only while it is bounded.
- * @param maxAttempts failures after which a row is dead-lettered rather than retried forever
+ * @param maxAttempts failures after which a row is dead-lettered rather than retried forever. Only a
+ *     failure that blames the record reaches it; a broker outage retries until the broker is back.
  * @param backoffCap ceiling on the doubling. Without it the fifth retry lands hours away, long after
  *     an outage is fixed.
  */

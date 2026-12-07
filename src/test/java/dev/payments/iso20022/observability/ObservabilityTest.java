@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,7 +44,7 @@ class ObservabilityTest extends KafkaIntegrationTest {
 
     /** Values from the canonical fixture that must never appear in a log line or a metric tag. */
     private static final List<String> PII_IN_THE_FIXTURE =
-            List.of("Acme Manufacturing NV", "Fournitures Bleues SARL", "DE89370400440532013000", "NL91ABNA0417164300");
+            List.of("Synthetic Debtor Ltd", "Synthetic Creditor Two", "DE00TEST000000000001", "NL00TEST000000000004");
 
     @LocalServerPort
     private int port;
@@ -231,11 +230,6 @@ class ObservabilityTest extends KafkaIntegrationTest {
         return restTemplate
                 .getForEntity("http://localhost:" + port + "/actuator/prometheus", String.class)
                 .getBody();
-    }
-
-    private static String header(ConsumerRecord<String, byte[]> record, String name) {
-        var header = record.headers().lastHeader(name);
-        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
     }
 
     private ResponseEntity<String> post(byte[] body, String correlationId) {

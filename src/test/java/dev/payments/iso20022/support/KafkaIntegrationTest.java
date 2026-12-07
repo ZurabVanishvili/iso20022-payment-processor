@@ -1,5 +1,6 @@
 package dev.payments.iso20022.support;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,42 @@ public abstract class KafkaIntegrationTest extends PostgresIntegrationTest {
     @DynamicPropertySource
     static void kafkaProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+    }
+
+    protected static String kafkaBootstrapServers() {
+        return KAFKA.getBootstrapServers();
+    }
+
+    /**
+     * Freezes the broker process. Its port stays mapped, so to a producer it is a broker that accepts
+     * connections and never answers - an outage, not a reconfiguration. Stopping the container instead
+     * would give it a new host port on restart and break every client's bootstrap address.
+     */
+    protected static void pauseBroker() {
+        if (!brokerPaused()) {
+            KAFKA.getDockerClient().pauseContainerCmd(KAFKA.getContainerId()).exec();
+        }
+    }
+
+    /** Safe to call whether or not the broker is paused, so it can sit in an {@code @AfterEach}. */
+    protected static void resumeBroker() {
+        if (brokerPaused()) {
+            KAFKA.getDockerClient().unpauseContainerCmd(KAFKA.getContainerId()).exec();
+        }
+    }
+
+    private static boolean brokerPaused() {
+        return Boolean.TRUE.equals(KAFKA.getDockerClient()
+                .inspectContainerCmd(KAFKA.getContainerId())
+                .exec()
+                .getState()
+                .getPaused());
+    }
+
+    /** A record header as text, or {@code null} if the record does not carry it. */
+    protected static String header(ConsumerRecord<String, byte[]> record, String name) {
+        var header = record.headers().lastHeader(name);
+        return header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
     }
 
     /** Drains a topic from the beginning. Returns whatever has arrived within the timeout. */

@@ -316,7 +316,7 @@ transaction, which is why an exhausted message can never block the queue.
 | Duplicate delivery — downstream | consumer sees the same `msg_id`/`pmt_inf_id` twice | Not prevented. At-least-once is the contract; keys are carried in the record and headers | Consumers must deduplicate on `(msg_id, pmt_inf_id)`. |
 | Poison message — outbox row that never publishes | `attempts >= max_attempts` on a claimed row | Row is moved to `payment_dead_letter` with `failure_history` and **deleted** from the outbox in one transaction. Because the row is deleted, the sweeper counts `payment_dead_letter` alongside `payment_outbox` — otherwise the instruction would be mis-reported as `PUBLISHED` (§4.2b). `payments.outbox.dead_lettered` counter | `GET /v1/dlq`, read the history, fix the cause. Replay is out of scope (§8). |
 | Poison message — malformed inbound XML | hardened parse or XSD validation fails | `400` before any persistence. A message that cannot be parsed is never stored and so can never poison the queue | None. |
-| Downstream unavailable — broker down | publish times out or the send future fails | Row stays `PENDING`, `attempts++`, `failure_history` appended, `next_attempt_at = now() + backoff(attempts)` (exponential, capped). Ingest is unaffected and keeps returning `202` | Watch `payments.outbox.pending` gauge and `payments.outbox.oldest_pending_seconds`. Alert fires before the DLQ threshold is reached. |
+| Downstream unavailable — broker down | publish times out or the send future fails with a Kafka `RetriableException` | Row stays `PENDING`, `attempts++`, `failure_history` appended, `next_attempt_at = now() + backoff(attempts)` (exponential, capped at 60 s). **A transient failure never dead-letters**, however long the outage: only a failure that blames the record counts towards `max-attempts`. Ingest is unaffected and keeps returning `202`; every event is published once the broker is back. Asserted by `BrokerOutageRecoveryTest`, which pauses the broker past the retry budget | Watch `payments.outbox.pending` and `payments.outbox.oldest_pending_seconds`; restore the broker. Nothing to replay. |
 | Downstream unavailable — broker slow, not down | publish latency approaches the producer timeout | Producer timeout is configured strictly below the relay transaction timeout, so a slow broker fails the batch rather than holding database connections until the pool starves | Reduce relay batch size; scale relay instances. |
 | DB deadlock | Postgres `40P01` surfaces as `DeadlockLoserDataAccessException` | The relay claim is the only multi-row lock acquisition and it always orders by `id`, so relay-vs-relay deadlock is not reachable. Ingest touches one instruction row plus its own new outbox rows. A deadlock is therefore a defect: the batch rolls back, rows return to `PENDING`, and the exception is logged with `msg_id` | Investigate — this should be zero. |
 | DB unavailable at ingest | connection acquisition, transaction start or `COMMIT` fails | `503` `urn:...:storage-unavailable` with `Retry-After`, and `payments.ingest.storage_unavailable` increments. **No `202` is ever returned for an uncommitted instruction.** Asserted by `StorageUnavailableTest`, which closes the connection pool and drives a real request through the whole pipeline. A `DataIntegrityViolationException` or bad SQL is deliberately *not* mapped here: that is a defect in this service and must not be dressed up as an outage | Restore the database. Clients retry safely — idempotency makes that free. |
@@ -336,26 +336,24 @@ transaction, which is why an exhausted message can never block the queue.
 Targets for a single application instance limited to 4 vCPU / 4 GiB, against Postgres and Kafka in
 the same `docker compose` stack, with a signed `pain.001` containing 2 `PmtInf` blocks.
 
-**These are design targets, and four of them have not been met on the hardware available.** Every
-measurement, its method and its environment are in [`performance.md`](performance.md); the summary is
-that the run was made on a 2-logical-CPU host sharing those two cores with the
-database, the broker, the tracing UI and the load generator; it reached 133 req/s at p99 176 ms with
-zero errors, and at 300 req/s the service shed load with `429` rather than degrading. The target
-below is deliberately left at 500 req/s: restating a target to match whichever machine was available
-is how a number stops meaning anything.
+**These are design targets, not measurements.** Method, scripts and current results are in
+[`performance.md`](performance.md); results that have not been re-run are marked there as
+placeholders. Ingest throughput, latency, publish lag, relay throughput and cold start are
+**not currently demonstrated** against these targets. The targets are deliberately not restated to
+match whichever machine was available.
 
 | Target | Value | How it is proven |
 |---|---|---|
 | Ingest throughput | ≥ 500 req/s sustained for 5 minutes | committed load-test script; results table in [`performance.md`](performance.md) |
 | Ingest latency | p99 < 200 ms, p50 < 40 ms | same run |
 | Error rate under target load | 0 non-2xx responses other than deliberate `429` | same run |
-| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s. **Re-measured 2026-08-27: 40 s, 31 s, 33 s — median 33 s, missed by ~10 %.** Left as written rather than restated to 33 s; the host was running five unrelated containers and the spread across sessions (22 s to 46 s on the same unchanged compose file) is Docker Desktop state, not this code | `scripts/cold-start.sh`, which also asserts every declared healthcheck reaches healthy |
+| Cold start | `docker compose up` → `/actuator/health` `UP` in < 30 s | `scripts/cold-start.sh`, which also asserts every declared healthcheck reaches healthy |
 | Relay throughput | ≥ 1 000 events/s, single instance, batch 100, poll 200 ms | load-test tail measurement |
-| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load. **Measured 30.2 s — see [`performance.md`](performance.md) run D.** Was 153 s until T019 made the relay pipeline its sends (64 → 488 events/s in isolation, `records-per-request-avg` 1.00 → 3.83). The publish mechanism is no longer the constraint; the residual is two cores shared between ingest and the relay. Still missed by ~15×, and left as written | metric `payments.outbox.publish_lag` |
+| Publish lag | p99 outbox `created_at` → `sent_at` < 2 s at target load | metric `payments.outbox.publish_lag` |
 | Durability | zero lost or half-written instructions under `docker kill` mid-load | dedicated durability test |
 | Max request body | 1 MiB | rejected with `413` above the cap |
 | Admission concurrency | 256 permits, 50 ms acquire timeout | `429` beyond it |
-| Delivery attempts before DLQ | 5, backoff 1 s → 60 s capped exponential | DLQ integration test |
+| Delivery attempts before DLQ | 5 for failures that blame the record; broker unavailability retries without limit. Backoff 1 s → 60 s capped exponential | `DeadLetterTest`, `BrokerOutageRecoveryTest` |
 | Line coverage | ≥ 80 %, build fails below | JaCoCo; generated JAXB sources excluded |
 
 Two properties drive these numbers and are worth stating outright:
@@ -377,7 +375,7 @@ called out in `docs/THREAT_MODEL.md` as accepted residual risk.
 
 ## 8. Explicitly out of scope
 
-- Real bank connectivity, SWIFT network integration, settlement, FX, and ledger accounting.
+- Real bank connectivity, interbank network integration, settlement, FX, and ledger accounting.
 - Any user interface. The DLQ is an API, not a console.
 - The downstream consumer of `pacs.008`. This project publishes; it does not clear.
 - `pacs.002` payment status reports and `camt` cash-management reporting back to the customer.

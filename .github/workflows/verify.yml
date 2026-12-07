@@ -1,7 +1,8 @@
 # The gate. Everything a reviewer is told about this repository is checked here.
 #
-#   verify     — ./mvnw -B clean verify: 149 tests against real Postgres and real Kafka via
+#   verify     — ./mvnw -B clean verify: every test against real Postgres and real Kafka via
 #                Testcontainers, plus Spotless, Checkstyle, SpotBugs and the 80% JaCoCo floor.
+#                scripts/test-summary.sh then prints the totals into the job log.
 #   readme     — brings the compose stack up and executes every command in README.md, so a
 #                documented command that stopped working fails the build.
 #   durability — SIGKILLs the application container mid-load and asserts nothing was half-written.
@@ -45,6 +46,10 @@ jobs:
       # ubuntu-latest ships a working Docker daemon, so nothing extra is needed to start them.
       - name: Verify
         run: ./mvnw -B clean verify
+
+      - name: Test summary
+        if: always()
+        run: ./scripts/test-summary.sh
 
       - name: Upload JaCoCo report
         if: always()

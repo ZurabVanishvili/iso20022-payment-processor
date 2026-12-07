@@ -31,14 +31,14 @@ class InstructionStatusQueryTest extends PostgresIntegrationTest {
 
     /** Every party name and account identifier in the canonical fixture. None may be echoed back. */
     private static final List<String> PII_IN_THE_FIXTURE = List.of(
-            "Acme Manufacturing NV",
-            "Fournitures Bleues SARL",
-            "Van Dijk Logistiek BV",
-            "Northgate Supplies Ltd",
-            "DE89370400440532013000",
-            "FR1420041010050500013M02606",
-            "NL91ABNA0417164300",
-            "GB29NWBK60161331926819");
+            "Synthetic Debtor Ltd",
+            "Synthetic Creditor Two",
+            "Synthetic Creditor One",
+            "Synthetic Creditor Three",
+            "DE00TEST000000000001",
+            "FR00TEST000000000003",
+            "NL00TEST000000000004",
+            "GB00TEST000000000005");
 
     @LocalServerPort
     private int port;
