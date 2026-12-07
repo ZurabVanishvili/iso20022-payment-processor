@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.errors.RetriableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -173,6 +174,14 @@ public class OutboxPublisher {
                 abbreviate(cause.getMessage()),
                 backoffFor(event.attempts()));
 
+        // A broker that is down, unreachable or too slow fails every row in the same way, and the cure
+        // is time, not an operator. Such a failure is recorded and backed off like any other, but it
+        // never spends the poison-message budget: dead-lettering it would strand a healthy payment
+        // the moment the outage outlasted a few backoff steps, and the DLQ is not re-drivable.
+        if (isTransient(failure)) {
+            return false;
+        }
+
         if (attempts >= properties.maxAttempts()) {
             deadLetters.deadLetter(event.id());
             log.warn(
@@ -182,6 +191,26 @@ public class OutboxPublisher {
                     event.pmtInfId(),
                     attempts);
             return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a failure says "the broker is unavailable" rather than "this record is broken".
+     *
+     * <p>Kafka marks the first kind itself: {@link RetriableException} covers request and delivery
+     * timeouts, disconnections and leader elections. The relay's own await expiring, and the relay
+     * thread being interrupted at shutdown, say nothing about the record either. Everything else - a
+     * record too large, a serialisation failure, an authorisation error - will fail the same way
+     * however often it is retried, and is what the dead-letter table is for.
+     */
+    static boolean isTransient(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof RetriableException
+                    || cause instanceof TimeoutException
+                    || cause instanceof InterruptedException) {
+                return true;
+            }
         }
         return false;
     }
