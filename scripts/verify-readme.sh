@@ -79,6 +79,10 @@ while IFS= read -r line; do
     if ! eval "$command"; then
         echo "FAIL: $command" >&2
         failures=$((failures + 1))
+        # The README ends with `docker compose down -v`, so a later CI step can no longer read
+        # the containers' logs. Capture them here, while the failing stack still exists.
+        docker compose ps -a >&2 || true
+        docker compose logs --tail=100 >&2 || true
     fi
 done < "$WORK/blocks.txt"
 
